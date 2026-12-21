@@ -61,8 +61,8 @@ cp "$INSTALL_DIR/pi/systemd/fpvfeed-hdmi.service" /etc/systemd/system/
 RUN_USER="${SUDO_USER:-pi}"
 if id "$RUN_USER" >/dev/null 2>&1; then
   sed -i "s/^User=.*/User=${RUN_USER}/" /etc/systemd/system/fpvfeed-hdmi.service
-  RUN_UID="$(id -u "$RUN_USER")"
-  sed -i "s|^Environment=XDG_RUNTIME_DIR=.*|Environment=XDG_RUNTIME_DIR=/run/user/${RUN_UID}|" /etc/systemd/system/fpvfeed-hdmi.service
+  mkdir -p /var/lib/systemd/linger
+  touch "/var/lib/systemd/linger/${RUN_USER}"
   chown -R "$RUN_USER:$RUN_USER" "$INSTALL_DIR"
 fi
 

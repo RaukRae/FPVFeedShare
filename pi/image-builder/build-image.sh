@@ -197,9 +197,9 @@ chroot "$MOUNT_DIR" /usr/bin/env \
   cp "$INSTALL_DIR/pi/systemd/fpvfeed-server.service" /etc/systemd/system/
   cp "$INSTALL_DIR/pi/systemd/fpvfeed-hdmi.service" /etc/systemd/system/
 
-  RUN_UID="$(id -u "$DEFAULT_USER")"
   sed -i "s/^User=.*/User=${DEFAULT_USER}/" /etc/systemd/system/fpvfeed-hdmi.service
-  sed -i "s|^Environment=XDG_RUNTIME_DIR=.*|Environment=XDG_RUNTIME_DIR=/run/user/${RUN_UID}|" /etc/systemd/system/fpvfeed-hdmi.service
+  mkdir -p /var/lib/systemd/linger
+  touch "/var/lib/systemd/linger/${DEFAULT_USER}"
   chown -R "${DEFAULT_USER}:${DEFAULT_USER}" "$INSTALL_DIR"
 
   # Ensure Wi-Fi is not soft-blocked and enable all services on boot

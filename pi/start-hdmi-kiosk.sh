@@ -11,6 +11,9 @@ if [[ -z "$CHROME" ]]; then
   exit 1
 fi
 
+export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+export WLR_LIBINPUT_NO_DEVICES=1
+
 # Wait briefly for the local server to become ready
 for _ in $(seq 1 20); do
   if curl -sf "http://127.0.0.1:8080/api/status" >/dev/null 2>&1; then
@@ -22,6 +25,8 @@ done
 FLAGS=(
   --kiosk
   --noerrdialogs
+  --no-first-run
+  --password-store=basic
   --disable-infobars
   --disable-session-crashed-bubble
   --disable-features=Translate

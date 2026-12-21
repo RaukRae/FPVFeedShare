@@ -1,13 +1,20 @@
 [Unit]
 Description=FPVFeedShare HDMI Kiosk Display
-After=fpvfeed-server.service graphical.target
+After=fpvfeed-server.service systemd-user-sessions.service
 Wants=fpvfeed-server.service
+Conflicts=getty@tty1.service
 
 [Service]
 Type=simple
 User=pi
-Environment=DISPLAY=:0
-Environment=XDG_RUNTIME_DIR=/run/user/1000
+PAMName=login
+TTYPath=/dev/tty1
+TTYReset=yes
+TTYVHangup=yes
+TTYVTDisallocate=yes
+StandardInput=tty
+StandardOutput=journal
+StandardError=journal
 ExecStart=/opt/fpvfeedshare/pi/start-hdmi-kiosk.sh
 Restart=always
 RestartSec=3
