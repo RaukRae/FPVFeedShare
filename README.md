@@ -93,18 +93,3 @@ Open `http://10.42.0.1:8080/admin` on your phone to control everything live:
   - Optional RTSP burn-in toggle if you want the logo/frame baked directly into the transcoded Gathering stream
 
 ---
-
-## Development & Building Custom Images
-
-### Run Locally on Windows
-Use the one-command launcher (automatically downloads MediaMTX into `.tools/mediamtx/`):
-
-```powershell
-.\run-windows.ps1
-```
-
-Then open `http://127.0.0.1:8080/admin`, `/hdmi`, or `/` (the launcher also prints your LAN IP for testing from a phone).
-
-### Build a Custom `.img.xz` Release Image
-- **GitHub Actions**: push a version tag (e.g. `git tag v1.0.1 && git push origin v1.0.1`) or run **Actions → Build Raspberry Pi Image**. The workflow builds and attaches `fpvfeedshare-<version>-arm64.img.xz` (+ `.sha256`) automatically.
-- **Linux (local)**: run `sudo bash pi/image-builder/build-image.sh 1.0.1` with `qemu-user-binfmt` (or `qemu-user-static`) installed.
