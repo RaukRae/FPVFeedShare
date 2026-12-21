@@ -39,9 +39,19 @@ for tool in curl xz parted e2fsck resize2fs losetup mount umount chroot tar sha2
   fi
 done
 
-if [[ ! -x /usr/bin/qemu-aarch64-static ]]; then
-  echo "ERROR: /usr/bin/qemu-aarch64-static is missing (install qemu-user-static)." >&2
-  exit 1
+COPIED_QEMU=0
+HOST_ARCH="$(uname -m)"
+if [[ "$HOST_ARCH" != "aarch64" ]]; then
+  if [[ -x /usr/bin/qemu-aarch64-static ]]; then
+    echo "Using qemu-aarch64-static for ARM64 chroot."
+  elif [[ -e /proc/sys/fs/binfmt_misc/qemu-aarch64 ]] && grep -q "flags:.*F" /proc/sys/fs/binfmt_misc/qemu-aarch64 2>/dev/null; then
+    echo "Using binfmt_misc (F flag) qemu-aarch64 for ARM64 chroot."
+  elif [[ -x /usr/bin/qemu-aarch64 ]]; then
+    echo "Using /usr/bin/qemu-aarch64 for ARM64 chroot."
+  else
+    echo "ERROR: No ARM64 QEMU emulator found (install qemu-user-binfmt or qemu-user-static)." >&2
+    exit 1
+  fi
 fi
 
 cleanup() {
@@ -108,7 +118,13 @@ tar -C "$REPO_DIR" \
   -cf - . | tar -C "$MOUNT_DIR/opt/fpvfeedshare" -xf -
 
 echo "==> Preparing ARM64 chroot..."
-cp /usr/bin/qemu-aarch64-static "$MOUNT_DIR/usr/bin/qemu-aarch64-static"
+if [[ "$HOST_ARCH" != "aarch64" && -x /usr/bin/qemu-aarch64-static ]]; then
+  cp /usr/bin/qemu-aarch64-static "$MOUNT_DIR/usr/bin/qemu-aarch64-static"
+  COPIED_QEMU=1
+elif [[ "$HOST_ARCH" != "aarch64" && -x /usr/bin/qemu-aarch64 ]] && ! grep -q "flags:.*F" /proc/sys/fs/binfmt_misc/qemu-aarch64 2>/dev/null; then
+  cp /usr/bin/qemu-aarch64 "$MOUNT_DIR/usr/bin/qemu-aarch64"
+  COPIED_QEMU=2
+fi
 mount --bind /dev "$MOUNT_DIR/dev"
 mount --bind /dev/pts "$MOUNT_DIR/dev/pts"
 mount --bind /proc "$MOUNT_DIR/proc"
@@ -199,12 +215,16 @@ chroot "$MOUNT_DIR" /usr/bin/env \
   rm -rf /var/lib/apt/lists/*
 '
 
-# Restore resolv.conf and remove qemu binary
+# Restore resolv.conf and remove copied qemu binary if we placed one
 rm -f "$MOUNT_DIR/etc/resolv.conf"
 if [[ -n "$RESOLV_BACKUP" ]]; then
   cp -a "$RESOLV_BACKUP" "$MOUNT_DIR/etc/resolv.conf"
 fi
-rm -f "$MOUNT_DIR/usr/bin/qemu-aarch64-static"
+if [[ "$COPIED_QEMU" -eq 1 ]]; then
+  rm -f "$MOUNT_DIR/usr/bin/qemu-aarch64-static"
+elif [[ "$COPIED_QEMU" -eq 2 ]]; then
+  rm -f "$MOUNT_DIR/usr/bin/qemu-aarch64"
+fi
 
 echo "==> Unmounting image before shrinking..."
 for mp in "$MOUNT_DIR/dev/pts" "$MOUNT_DIR/dev" "$MOUNT_DIR/proc" "$MOUNT_DIR/sys" "$BOOT_MP"; do

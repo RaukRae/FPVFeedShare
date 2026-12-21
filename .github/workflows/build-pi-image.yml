@@ -37,11 +37,17 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            qemu-user-static binfmt-support parted dosfstools e2fsprogs xz-utils curl udev
+            qemu-user-binfmt parted dosfstools e2fsprogs xz-utils curl udev
 
       - name: Register QEMU binfmt handlers
         run: |
-          sudo update-binfmts --enable qemu-aarch64 || true
+          if command -v update-binfmts >/dev/null 2>&1; then
+            sudo update-binfmts --enable qemu-aarch64 || true
+          fi
+          if [[ ! -e /proc/sys/fs/binfmt_misc/qemu-aarch64 ]]; then
+            sudo systemctl restart systemd-binfmt || true
+          fi
+          ls -la /proc/sys/fs/binfmt_misc/qemu-aarch64
 
       - name: Build Raspberry Pi 4B image (.img.xz)
         run: |
