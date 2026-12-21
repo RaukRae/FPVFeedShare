@@ -1,0 +1,173 @@
+"""FastAPI endpoint tests for FPVFeedShare."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+from fastapi.testclient import TestClient
+
+from src.server import create_app
+
+# Minimal valid 1x1 transparent PNG
+TINY_PNG = bytes.fromhex(
+    "89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c489"
+    "0000000a49444154789c63000100000500010d0a2db40000000049454e44ae426082"
+)
+
+
+def _make_client(tmp_path: Path) -> TestClient:
+    app = create_app(data_dir=tmp_path, start_ingest=False)
+    return TestClient(app)
+
+
+def test_html_pages_render(tmp_path: Path):
+    client = _make_client(tmp_path)
+    for route, needle in [
+        ("/", "fpv-video"),
+        ("/hdmi", "qr-hud"),
+        ("/admin", "FPVFeedShare Admin"),
+    ]:
+        r = client.get(route)
+        assert r.status_code == 200
+        assert needle in r.text
+
+
+def test_config_status_and_qr_endpoints(tmp_path: Path):
+    client = _make_client(tmp_path)
+
+    r_cfg = client.get("/api/config")
+    assert r_cfg.status_code == 200
+    assert r_cfg.json()["stream"]["preset"] == "friends"
+    assert r_cfg.json()["hotspot"]["effective_ip"]
+
+    r_put = client.put(
+        "/api/config",
+        json={"stream": {"preset": "gathering"}, "overlay": {"pilot_name": "RotorX"}},
+    )
+    assert r_put.status_code == 200
+    assert r_put.json()["config"]["stream"]["preset"] == "gathering"
+    assert r_put.json()["config"]["overlay"]["pilot_name"] == "RotorX"
+
+    r_st = client.get("/api/status")
+    assert r_st.status_code == 200
+    assert "state" in r_st.json()
+
+    r_wifi = client.get("/api/qr/wifi.svg")
+    assert r_wifi.status_code == 200
+    assert "image/svg+xml" in r_wifi.headers["content-type"]
+    assert "<svg" in r_wifi.text
+
+    r_viewer = client.get("/api/qr/viewer.svg")
+    assert r_viewer.status_code == 200
+    assert "<svg" in r_viewer.text
+
+
+def test_logo_and_frame_upload_lifecycle(tmp_path: Path):
+    client = _make_client(tmp_path)
+
+    # Logo upload -> fetch -> delete
+    r_up = client.post("/api/assets/logo", files={"file": ("my_logo.png", TINY_PNG, "image/png")})
+    assert r_up.status_code == 200
+    logo_url = r_up.json()["url"]
+    assert client.get(logo_url).status_code == 200
+
+    r_del = client.delete("/api/assets/logo")
+    assert r_del.status_code == 200
+    assert r_del.json()["config"]["overlay"]["logo_filename"] == ""
+    assert client.get(logo_url).status_code == 404
+
+    # Frame upload sets frame_style to custom -> delete reverts to corners
+    r_fup = client.post("/api/assets/frame", files={"file": ("overlay.png", TINY_PNG, "image/png")})
+    assert r_fup.status_code == 200
+    assert r_fup.json()["config"]["overlay"]["frame_style"] == "custom"
+    frame_url = r_fup.json()["url"]
+    assert client.get(frame_url).status_code == 200
+
+    r_fdel = client.delete("/api/assets/frame")
+    assert r_fdel.status_code == 200
+    assert r_fdel.json()["config"]["overlay"]["frame_style"] == "corners"
+
+    # Reject disallowed extension
+    r_bad = client.post("/api/assets/logo", files={"file": ("bad.exe", b"nope", "application/octet-stream")})
+    assert r_bad.status_code == 400
+
+
+def test_admin_password_protection(tmp_path: Path):
+    app = create_app(data_dir=tmp_path, start_ingest=False)
+    owner = TestClient(app)
+    stranger = TestClient(app)
+
+    # Default unlocked state
+    auth0 = owner.get("/api/admin/auth").json()
+    assert auth0 == {"password_set": False, "authenticated": True}
+
+    # Short password rejected
+    assert owner.post("/api/admin/password", json={"new_password": "12"}).status_code == 400
+
+    # Set password; owner receives fresh session cookie
+    r_set = owner.post("/api/admin/password", json={"new_password": "skyline"})
+    assert r_set.status_code == 200
+    assert r_set.json() == {"ok": True, "password_set": True}
+
+    # Public config never exposes hash or salt
+    pub_cfg = stranger.get("/api/config").json()
+    assert pub_cfg["admin"] == {"password_set": True}
+    assert "password_hash" not in pub_cfg["admin"]
+    assert "password_salt" not in pub_cfg["admin"]
+
+    # PUT /api/config cannot tamper with admin section
+    r_tamper = owner.put("/api/config", json={"admin": {"password_hash": "", "password_salt": ""}})
+    assert r_tamper.status_code == 200
+    assert r_tamper.json()["config"]["admin"] == {"password_set": True}
+
+    # Stranger is blocked from all mutating endpoints
+    assert stranger.get("/api/admin/auth").json() == {"password_set": True, "authenticated": False}
+    assert stranger.put("/api/config", json={"stream": {"preset": "gathering"}}).status_code == 401
+    assert stranger.post("/api/restart").status_code == 401
+    assert stranger.post("/api/assets/logo", files={"file": ("x.png", TINY_PNG, "image/png")}).status_code == 401
+    assert stranger.post("/api/admin/password", json={"new_password": ""}).status_code == 401
+
+    # Wrong password rejected, correct password accepted
+    assert stranger.post("/api/admin/login", json={"password": "wrong"}).status_code == 401
+    assert stranger.post("/api/admin/login", json={"password": "skyline"}).status_code == 200
+    assert stranger.put("/api/config", json={"overlay": {"pilot_name": "AuthedPilot"}}).status_code == 200
+
+    # Logout revokes session
+    assert stranger.post("/api/admin/logout").status_code == 200
+    assert stranger.put("/api/config", json={"overlay": {"pilot_name": "No"}}).status_code == 401
+
+    # Wrong current password cannot remove; right current password unlocks admin again
+    assert owner.post("/api/admin/password", json={"current_password": "wrong", "new_password": ""}).status_code == 401
+    r_clear = owner.post("/api/admin/password", json={"current_password": "skyline", "new_password": ""})
+    assert r_clear.status_code == 200
+    assert r_clear.json() == {"ok": True, "password_set": False}
+    assert stranger.get("/api/admin/auth").json() == {"password_set": False, "authenticated": True}
+    assert stranger.put("/api/config", json={"overlay": {"pilot_name": "OpenAgain"}}).status_code == 200
+
+
+def test_network_endpoints_and_auth(tmp_path: Path):
+    app = create_app(data_dir=tmp_path, start_ingest=False)
+    owner = TestClient(app)
+    stranger = TestClient(app)
+
+    r_st = owner.get("/api/network/status")
+    assert r_st.status_code == 200
+    assert "nmcli_available" in r_st.json()
+
+    r_scan = owner.get("/api/network/scan")
+    assert r_scan.status_code == 200
+    assert isinstance(r_scan.json()["networks"], list)
+
+    r_apply = owner.post(
+        "/api/network/apply",
+        json={"network": {"mode": "client", "client_ssid": "FieldNet", "client_password": "pw123", "fallback_to_hotspot": True}},
+    )
+    assert r_apply.status_code == 200
+    assert r_apply.json()["config"]["network"]["mode"] == "client"
+    assert r_apply.json()["config"]["network"]["active_wifi_ssid"] == "FieldNet"
+
+    # Lock admin and verify network endpoints are protected
+    assert owner.post("/api/admin/password", json={"new_password": "lock"}).status_code == 200
+    assert stranger.get("/api/network/status").status_code == 401
+    assert stranger.get("/api/network/scan").status_code == 401
+    assert stranger.post("/api/network/apply", json={"network": {"mode": "hotspot"}}).status_code == 401

@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>FPVFeedShare — Live View</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body class="stage-body">
+  <main class="stage">
+    <video id="fpv-video" autoplay playsinline muted></video>
+
+    <div class="standby" id="standby">
+      <div class="standby-ring" aria-hidden="true"></div>
+      <h1 id="standby-title">Waiting for FPV Feed</h1>
+      <p id="standby-msg">Power on DJI Goggles 2 with HaloOS (USB cable or Wi-Fi RTSP).</p>
+    </div>
+
+    <div class="overlay-layer" id="overlay-layer">
+      <div class="frame-layer frame-corners" id="frame-layer">
+        <span class="corner-b" aria-hidden="true"></span>
+        <img class="custom-frame-img" id="custom-frame-img" alt="">
+      </div>
+
+      <div class="brand-badge pos-top-left" id="brand-badge">
+        <img class="brand-logo" id="brand-logo" alt="Logo">
+        <div class="brand-text">
+          <div class="brand-name" id="brand-name">FPV Pilot</div>
+          <div class="brand-subtitle" id="brand-subtitle">Live Goggles Feed</div>
+        </div>
+      </div>
+    </div>
+
+    <div class="status-pill" id="status-pill">
+      <span class="status-dot" id="status-dot"></span>
+      <span id="status-text">STANDBY</span>
+    </div>
+
+    <div class="viewer-controls">
+      <button type="button" class="icon-btn" id="btn-fullscreen">Fullscreen</button>
+    </div>
+  </main>
+
+  <script src="/static/whep.js"></script>
+  <script src="/static/overlay.js"></script>
+  <script>FpvOverlay.initLiveFeedPage({ hdmi: false });</script>
+</body>
+</html>

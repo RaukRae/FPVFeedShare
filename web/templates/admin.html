@@ -1,0 +1,309 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>FPVFeedShare — Pilot Admin</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body class="admin-body">
+  <header class="admin-header">
+    <div class="admin-title">
+      <span class="status-dot" id="st-dot"></span>
+      <h1>FPVFeedShare Admin</h1>
+    </div>
+    <nav class="admin-links">
+      <a class="icon-btn" href="/">Viewer</a>
+      <a class="icon-btn" href="/hdmi">HDMI View</a>
+      <button type="button" class="btn" id="btn-logout" style="display:none">Log Out</button>
+      <button type="button" class="btn" id="btn-restart">Restart Stream</button>
+    </nav>
+  </header>
+
+  <section id="admin-login-gate" class="panel" style="display:none; max-width:420px; margin:64px auto;">
+    <h2>Admin Sign In</h2>
+    <p class="panel-desc">Enter the pilot admin password to unlock settings.</p>
+    <div id="login-error" style="display:none; color:#fecaca; background:rgba(239,68,68,0.14); border:1px solid rgba(239,68,68,0.5); border-radius:10px; padding:10px 12px; font-size:0.9rem;" role="alert"></div>
+    <label class="field">Password
+      <input type="password" id="login-password" autocomplete="current-password" placeholder="Admin password">
+    </label>
+    <div style="display:flex; justify-content:flex-end;">
+      <button type="button" class="btn btn-primary" id="btn-login">Sign In</button>
+    </div>
+  </section>
+
+  <main class="admin-wrap" id="admin-main">
+    <div id="st-error-banner" class="panel" style="display:none; border-color: rgba(239,68,68,0.65); background: rgba(239,68,68,0.12); color: #fecaca;" role="alert"></div>
+
+    <!-- Live Status -->
+    <section class="status-bar" aria-label="Live status">
+      <div class="stat-card">
+        <div class="stat-label">Stream State</div>
+        <div class="stat-value" id="st-state">Standby</div>
+      </div>
+      <div class="stat-card">
+        <div class="stat-label">Active Input</div>
+        <div class="stat-value" id="st-source">None</div>
+      </div>
+      <div class="stat-card">
+        <div class="stat-label">Viewers</div>
+        <div class="stat-value" id="st-viewers">0</div>
+      </div>
+      <div class="stat-card">
+        <div class="stat-label">Pi Temp</div>
+        <div class="stat-value" id="st-temp">—</div>
+      </div>
+    </section>
+
+    <!-- Quality Mode Preset -->
+    <section class="panel">
+      <h2>Broadcast Mode</h2>
+      <p class="panel-desc">Switch between maximum quality for a few friends or lightweight streaming for 10+ phones at a gathering.</p>
+      <div class="segmented" id="preset-buttons">
+        <button type="button" class="seg-btn" data-preset="friends">
+          <strong>Friends HQ (Up to 4)</strong>
+          <span>1080p50 direct copy · lowest latency</span>
+        </button>
+        <button type="button" class="seg-btn" data-preset="gathering">
+          <strong>Gathering (10+ Viewers)</strong>
+          <span>720p30 ~2.2 Mb/s · Pi hardware encode</span>
+        </button>
+      </div>
+      <div class="form-grid">
+        <label class="field">Gathering Bitrate (kbps)
+          <input type="number" id="gathering-bitrate" min="500" max="12000" step="100">
+        </label>
+        <label class="field">Gathering FPS
+          <input type="number" id="gathering-fps" min="15" max="60" step="5">
+        </label>
+        <label class="field">Gathering Height (px)
+          <select id="gathering-height">
+            <option value="480">480p (Ultra crowd-safe)</option>
+            <option value="720">720p (Recommended)</option>
+            <option value="1080">1080p</option>
+          </select>
+        </label>
+      </div>
+      <label class="toggle-row">
+        <span>Demo Test Pattern (preview without goggles attached)</span>
+        <input type="checkbox" id="demo-mode">
+      </label>
+    </section>
+
+    <!-- Goggles Input Source -->
+    <section class="panel">
+      <h2>Goggles Input (HaloOS)</h2>
+      <div class="segmented" id="input-mode-buttons">
+        <button type="button" class="seg-btn" data-mode="auto">
+          <strong>Auto (Recommended)</strong>
+          <span>USB cable first, falls back to Wi-Fi RTSP</span>
+        </button>
+        <button type="button" class="seg-btn" data-mode="usb">
+          <strong>Direct USB Only</strong>
+          <span>HaloOS Fast USB video (USB-A → C)</span>
+        </button>
+        <button type="button" class="seg-btn" data-mode="rtsp">
+          <strong>Wi-Fi RTSP Only</strong>
+          <span>Auto-discovers goggles on hotspot</span>
+        </button>
+      </div>
+      <div class="form-grid">
+        <label class="field">USB Video Bitrate (Mb/s)
+          <select id="usb-bitrate">
+            <option value="10">10 Mb/s</option>
+            <option value="15">15 Mb/s</option>
+            <option value="20">20 Mb/s (Recommended)</option>
+            <option value="30">30 Mb/s</option>
+            <option value="40">40 Mb/s</option>
+            <option value="50">50 Mb/s (Max)</option>
+          </select>
+        </label>
+        <label class="field">Custom RTSP URL (optional)
+          <input type="text" id="rtsp-url" placeholder="Auto-discover from hotspot">
+        </label>
+      </div>
+      <label class="toggle-row">
+        <span>Include Goggles OSD in USB feed</span>
+        <input type="checkbox" id="usb-osd">
+      </label>
+      <label class="toggle-row">
+        <span>HaloOS Screen Sharing mode (menus / analog / bench)</span>
+        <input type="checkbox" id="usb-screen-share">
+      </label>
+    </section>
+
+    <!-- HDMI QR Codes -->
+    <section class="panel">
+      <h2>HDMI Display &amp; QR Codes</h2>
+      <p class="panel-desc">Shows Wi-Fi auto-join and live viewer QR codes on the micro-HDMI monitor so crowds can scan and watch.</p>
+      <label class="toggle-row">
+        <span>Show QR Codes on HDMI screen</span>
+        <input type="checkbox" id="hdmi-show-qr">
+      </label>
+      <label class="toggle-row">
+        <span>Show Live Status Pill on HDMI screen</span>
+        <input type="checkbox" id="hdmi-show-status">
+      </label>
+      <div class="form-grid">
+        <label class="field">QR Corner Position
+          <select id="hdmi-qr-position">
+            <option value="bottom-right">Bottom Right</option>
+            <option value="bottom-left">Bottom Left</option>
+            <option value="top-right">Top Right</option>
+            <option value="top-left">Top Left</option>
+          </select>
+        </label>
+        <label class="field">Hotspot Wi-Fi Name (SSID)
+          <input type="text" id="hs-ssid">
+        </label>
+        <label class="field">Hotspot Password
+          <input type="text" id="hs-password">
+        </label>
+        <label class="field">Hotspot / Server IP
+          <input type="text" id="hs-ip" placeholder="10.42.0.1 or auto">
+        </label>
+      </div>
+    </section>
+
+    <!-- Pi Wi-Fi Mode -->
+    <section class="panel">
+      <h2>Pi Wi-Fi Mode</h2>
+      <p class="panel-desc">Choose whether the Raspberry Pi 4B creates its own hotspot or joins an existing venue/home Wi-Fi network.</p>
+      <div class="segmented" id="network-mode-buttons">
+        <button type="button" class="seg-btn" data-netmode="hotspot">
+          <strong>Create Hotspot</strong>
+          <span>Standalone Wi-Fi AP (best for flying fields)</span>
+        </button>
+        <button type="button" class="seg-btn" data-netmode="client">
+          <strong>Join Existing Wi-Fi</strong>
+          <span>Connect Pi to router, venue, or phone hotspot</span>
+        </button>
+      </div>
+      <div id="net-client-fields" style="display:none; gap:14px;">
+        <div class="form-grid" style="align-items:end;">
+          <label class="field">Nearby Networks
+            <select id="net-scan-select">
+              <option value="">Tap Scan to list networks…</option>
+            </select>
+          </label>
+          <div>
+            <button type="button" class="btn" id="btn-net-scan">Scan Nearby Wi-Fi</button>
+          </div>
+        </div>
+        <div class="form-grid">
+          <label class="field">Wi-Fi Network Name (SSID)
+            <input type="text" id="net-client-ssid" placeholder="Venue Wi-Fi name">
+          </label>
+          <label class="field">Wi-Fi Password
+            <input type="password" id="net-client-pass" autocomplete="off" placeholder="Leave empty for open Wi-Fi">
+          </label>
+        </div>
+        <label class="toggle-row">
+          <span>Auto-fallback to Hotspot if Wi-Fi is unavailable</span>
+          <input type="checkbox" id="net-fallback">
+        </label>
+      </div>
+      <div style="display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:10px;">
+        <span id="net-status-note" style="font-size:0.86rem; color:var(--muted);"></span>
+        <button type="button" class="btn btn-primary" id="btn-net-apply">Apply Wi-Fi Mode</button>
+      </div>
+    </section>
+
+    <!-- Custom Graphics Overlay -->
+    <section class="panel">
+      <h2>Custom Graphics Overlay</h2>
+      <p class="panel-desc">Updates live on both HDMI and every connected phone without interrupting the video stream.</p>
+      <label class="toggle-row">
+        <span>Enable Custom Graphics Overlay</span>
+        <input type="checkbox" id="ov-enabled">
+      </label>
+      <div class="form-grid">
+        <label class="field">Pilot / Team Name
+          <input type="text" id="ov-pilot-name" placeholder="FPV Pilot">
+        </label>
+        <label class="field">Subtitle
+          <input type="text" id="ov-subtitle" placeholder="Live Goggles Feed">
+        </label>
+        <label class="field">Accent Color
+          <input type="color" id="ov-accent" value="#00e5ff">
+        </label>
+        <label class="field">Badge / Logo Position
+          <select id="ov-logo-pos">
+            <option value="top-left">Top Left</option>
+            <option value="top-right">Top Right</option>
+            <option value="bottom-left">Bottom Left</option>
+            <option value="bottom-right">Bottom Right</option>
+          </select>
+        </label>
+        <label class="field">Logo Size (px)
+          <input type="number" id="ov-logo-size" min="32" max="280" step="4">
+        </label>
+        <label class="field">Frame Style
+          <select id="ov-frame-style">
+            <option value="none">None</option>
+            <option value="corners">FPV Corners</option>
+            <option value="racing">Racing Border</option>
+            <option value="cinema">Cinema Bars</option>
+            <option value="custom">Custom Frame PNG</option>
+          </select>
+        </label>
+      </div>
+
+      <div class="upload-box">
+        <img id="logo-preview" class="upload-thumb" alt="Logo preview" style="display:none">
+        <div style="flex:1; min-width:180px">
+          <strong>Pilot Logo</strong>
+          <div style="font-size:0.82rem; color:var(--muted)">PNG, SVG, WebP or JPG (max 5 MB)</div>
+        </div>
+        <input type="file" id="logo-file" accept=".png,.svg,.webp,.jpg,.jpeg" hidden>
+        <button type="button" class="btn" id="btn-upload-logo">Upload Logo</button>
+        <button type="button" class="btn btn-danger" id="btn-remove-logo" style="display:none">Remove</button>
+      </div>
+
+      <div class="upload-box">
+        <img id="frame-preview" class="upload-thumb" alt="Frame preview" style="display:none">
+        <div style="flex:1; min-width:180px">
+          <strong>Custom Transparent Frame</strong>
+          <div style="font-size:0.82rem; color:var(--muted)">16:9 transparent PNG or WebP (max 10 MB)</div>
+        </div>
+        <input type="file" id="frame-file" accept=".png,.webp" hidden>
+        <button type="button" class="btn" id="btn-upload-frame">Upload Frame</button>
+        <button type="button" class="btn btn-danger" id="btn-remove-frame" style="display:none">Remove</button>
+      </div>
+
+      <label class="toggle-row">
+        <span>Burn logo/frame into RTSP stream (for Gathering mode &amp; external players)</span>
+        <input type="checkbox" id="ov-burn-in">
+      </label>
+
+      <div style="display:flex; justify-content:flex-end; gap:10px">
+        <button type="button" class="btn btn-primary" id="btn-save">Save Changes</button>
+      </div>
+    </section>
+
+    <!-- Admin Password Protection -->
+    <section class="panel">
+      <h2>Admin Password <span id="pw-status-badge" style="font-size:0.82rem; font-weight:600; color:var(--muted);">Not set</span></h2>
+      <p class="panel-desc">Protect this control panel so viewers on the hotspot can watch the feed without changing settings.</p>
+      <div class="form-grid">
+        <label class="field" id="pw-current-wrap" style="display:none">Current Password
+          <input type="password" id="pw-current" autocomplete="current-password" placeholder="Current password">
+        </label>
+        <label class="field">New Password
+          <input type="password" id="pw-new" autocomplete="new-password" placeholder="At least 4 characters">
+        </label>
+        <label class="field">Confirm New Password
+          <input type="password" id="pw-confirm" autocomplete="new-password" placeholder="Repeat new password">
+        </label>
+      </div>
+      <div style="display:flex; justify-content:flex-end; gap:10px">
+        <button type="button" class="btn btn-danger" id="btn-pw-remove" style="display:none">Remove Password</button>
+        <button type="button" class="btn btn-primary" id="btn-pw-save">Set Password</button>
+      </div>
+    </section>
+  </main>
+
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+  <script src="/static/admin.js"></script>
+</body>
+</html>

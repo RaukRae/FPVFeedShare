@@ -1,0 +1,33 @@
+# MediaMTX configuration for FPVFeedShare on Raspberry Pi 4B
+# Optimized for offline Wi-Fi hotspot low-latency WebRTC viewing.
+
+logLevel: info
+logDestinations: [stdout]
+
+api: yes
+apiAddress: 127.0.0.1:9997
+
+rtsp: yes
+rtspAddress: :8554
+rtspTransports: [tcp, udp]
+
+rtmp: no
+hls: yes
+hlsAddress: :8888
+hlsVariant: lowLatency
+hlsSegmentCount: 4
+hlsSegmentDuration: 500ms
+
+webrtc: yes
+webrtcAddress: :8889
+webrtcAllowOrigin: '*'
+webrtcLocalUDPAddress: :8189
+webrtcLocalTCPAddress: :8189
+webrtcICEServers2: []
+
+srt: no
+
+paths:
+  live:
+    source: publisher
+    sourceOnDemand: no

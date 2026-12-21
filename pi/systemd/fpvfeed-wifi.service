@@ -1,0 +1,15 @@
+[Unit]
+Description=FPVFeedShare Wi-Fi Mode Setup (Hotspot or Client with fallback)
+After=NetworkManager.service
+Wants=NetworkManager.service
+Before=fpvfeed-server.service
+
+[Service]
+Type=oneshot
+WorkingDirectory=/opt/fpvfeedshare
+Environment=PYTHONUNBUFFERED=1
+ExecStart=/opt/fpvfeedshare/.venv/bin/python -m src.wifi_manager --apply-boot
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target

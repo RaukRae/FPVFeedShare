@@ -1,0 +1,206 @@
+/**
+ * Live SSE subscriber that updates custom graphics overlay, HDMI QR HUD,
+ * standby screen text, and status badge in real time without dropping video.
+ */
+(function (global) {
+  "use strict";
+
+  const POS_CLASSES = ["pos-top-left", "pos-top-right", "pos-bottom-left", "pos-bottom-right"];
+
+  function setCornerClass(el, position) {
+    if (!el) return;
+    POS_CLASSES.forEach((c) => el.classList.remove(c));
+    el.classList.add(`pos-${position || "top-left"}`);
+  }
+
+  function applyConfig(cfg, isHdmi) {
+    if (!cfg) return;
+    const ov = cfg.overlay || {};
+    const hs = cfg.hotspot || {};
+    const hdmi = cfg.hdmi || {};
+
+    document.documentElement.style.setProperty("--accent", ov.accent_color || "#00e5ff");
+
+    const overlayLayer = document.getElementById("overlay-layer");
+    if (overlayLayer) {
+      overlayLayer.classList.toggle("is-hidden", !ov.enabled);
+    }
+
+    const frameLayer = document.getElementById("frame-layer");
+    if (frameLayer) {
+      frameLayer.className = `frame-layer frame-${ov.frame_style || "none"}`;
+      const customFrame = document.getElementById("custom-frame-img");
+      if (customFrame) {
+        if (ov.frame_style === "custom" && ov.frame_filename) {
+          customFrame.src = `/assets/${encodeURIComponent(ov.frame_filename)}`;
+        } else {
+          customFrame.removeAttribute("src");
+        }
+      }
+    }
+
+    const badge = document.getElementById("brand-badge");
+    if (badge) {
+      setCornerClass(badge, ov.logo_position || "top-left");
+      const logoImg = document.getElementById("brand-logo");
+      if (logoImg) {
+        if (ov.logo_filename) {
+          logoImg.src = `/assets/${encodeURIComponent(ov.logo_filename)}`;
+          logoImg.style.width = `${ov.logo_size_px || 96}px`;
+          logoImg.classList.add("has-src");
+        } else {
+          logoImg.removeAttribute("src");
+          logoImg.classList.remove("has-src");
+        }
+      }
+      const nameEl = document.getElementById("brand-name");
+      const subEl = document.getElementById("brand-subtitle");
+      if (nameEl) nameEl.textContent = ov.pilot_name || "";
+      if (subEl) subEl.textContent = ov.subtitle || "";
+      const hasContent = Boolean(ov.logo_filename || ov.pilot_name || ov.subtitle);
+      badge.style.display = hasContent ? "inline-flex" : "none";
+    }
+
+    const statusPill = document.getElementById("status-pill");
+    if (statusPill) {
+      if (isHdmi && hdmi.show_status_badge === false) {
+        statusPill.style.display = "none";
+      } else {
+        statusPill.style.display = "inline-flex";
+        const conflict = (ov.logo_position || "top-left") === "top-right";
+        statusPill.classList.toggle("shift-left", conflict && (ov.logo_position !== "top-left"));
+      }
+    }
+
+    if (isHdmi) {
+      const qrHud = document.getElementById("qr-hud");
+      if (!qrHud) return;
+      const qrAllowed = Boolean(hdmi.show_qr && hs.qr_ready);
+      qrHud.dataset.allowed = qrAllowed ? "1" : "0";
+      if (!qrAllowed) {
+        qrHud.classList.add("is-hidden");
+        return;
+      }
+
+      setCornerClass(qrHud, hdmi.qr_position || "bottom-right");
+      const net = cfg.network || {};
+      const wifiSsid = net.active_wifi_ssid || hs.ssid || "FPV-Live";
+      const wifiPass = net.active_wifi_password !== undefined ? net.active_wifi_password : (hs.password || "");
+      const ssidEl = document.getElementById("qr-ssid-meta");
+      if (ssidEl) {
+        ssidEl.textContent = wifiPass ? `${wifiSsid} · ${wifiPass}` : wifiSsid;
+      }
+      const urlEl = document.getElementById("qr-url-meta");
+      const targetIp = hs.effective_ip || hs.ip || "10.42.0.1";
+      if (urlEl) {
+        const port = hs.viewer_port && hs.viewer_port !== 80 ? `:${hs.viewer_port}` : "";
+        urlEl.textContent = `http://${targetIp}${port}`;
+      }
+      const wifiImg = document.getElementById("qr-wifi-img");
+      const viewerImg = document.getElementById("qr-viewer-img");
+      const stamp = encodeURIComponent(`${wifiSsid}|${wifiPass}|${targetIp}|${hs.viewer_port}`);
+
+      const revealIfReady = () => {
+        if (
+          qrHud.dataset.allowed === "1" &&
+          qrHud.dataset.stamp === stamp &&
+          wifiImg && wifiImg.complete && wifiImg.naturalWidth > 0 &&
+          viewerImg && viewerImg.complete && viewerImg.naturalWidth > 0
+        ) {
+          qrHud.classList.remove("is-hidden");
+        }
+      };
+
+      if (qrHud.dataset.stamp !== stamp) {
+        qrHud.dataset.stamp = stamp;
+        qrHud.classList.add("is-hidden");
+        if (wifiImg) {
+          wifiImg.onload = revealIfReady;
+          wifiImg.onerror = () => qrHud.classList.add("is-hidden");
+          wifiImg.src = `/api/qr/wifi.svg?t=${stamp}`;
+        }
+        if (viewerImg) {
+          viewerImg.onload = revealIfReady;
+          viewerImg.onerror = () => qrHud.classList.add("is-hidden");
+          viewerImg.src = `/api/qr/viewer.svg?t=${stamp}`;
+        }
+        revealIfReady();
+      } else {
+        revealIfReady();
+      }
+    }
+  }
+
+  function applyStatus(status) {
+    if (!status) return;
+    const dot = document.getElementById("status-dot");
+    const text = document.getElementById("status-text");
+    const standbyTitle = document.getElementById("standby-title");
+    const standbyMsg = document.getElementById("standby-msg");
+
+    if (dot) {
+      dot.classList.toggle("is-live", status.state === "live");
+      dot.classList.toggle("is-error", status.state === "error");
+    }
+    if (text) {
+      if (status.state === "live") {
+        const src = status.active_source === "usb" ? "USB" : status.active_source === "rtsp" ? "Wi-Fi RTSP" : "Demo";
+        const viewers = status.viewer_count ? ` · ${status.viewer_count} watching` : "";
+        text.textContent = `LIVE · ${src}${viewers}`;
+      } else if (status.state === "connecting") {
+        text.textContent = "CONNECTING…";
+      } else if (status.state === "error") {
+        text.textContent = "ERROR";
+      } else {
+        text.textContent = "STANDBY";
+      }
+    }
+    if (standbyTitle) {
+      standbyTitle.textContent =
+        status.state === "connecting" ? "Connecting to Goggles…" :
+        status.state === "error" ? "Signal Interrupted" :
+        "Waiting for FPV Feed";
+    }
+    if (standbyMsg) {
+      const base = status.source_detail || "Power on DJI Goggles 2 (USB cable or Wi-Fi RTSP).";
+      standbyMsg.textContent = status.last_error ? `${base} — ${status.last_error}` : base;
+    }
+  }
+
+  function initLiveFeedPage(opts = {}) {
+    const isHdmi = Boolean(opts.hdmi);
+    const videoEl = document.getElementById("fpv-video");
+    const standbyEl = document.getElementById("standby");
+
+    const player = new global.WhepPlayer(videoEl, {
+      endpoint: "/api/whep",
+      onState(st) {
+        if (standbyEl) {
+          standbyEl.classList.toggle("is-hidden", st === "playing");
+        }
+      },
+    });
+    player.start();
+
+    const fsBtn = document.getElementById("btn-fullscreen");
+    if (fsBtn) {
+      fsBtn.addEventListener("click", () => {
+        if (!document.fullscreenElement) {
+          document.documentElement.requestFullscreen?.().catch(() => {});
+        } else {
+          document.exitFullscreen?.().catch(() => {});
+        }
+      });
+    }
+
+    const es = new EventSource("/api/events");
+    es.addEventListener("config", (e) => {
+      try { applyConfig(JSON.parse(e.data), isHdmi); } catch (_) {}
+    });
+    es.addEventListener("status", (e) => {
+      try { applyStatus(JSON.parse(e.data)); } catch (_) {}
+    });
+  }
+
+  global.FpvOverlay = { initLiveFeedPage, applyConfig, applyStatus };
+})(window);

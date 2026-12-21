@@ -1,0 +1,545 @@
+"""FastAPI server for FPVFeedShare — Viewer, HDMI Kiosk, Admin UI, QR codes, and SSE."""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import json
+import logging
+import os
+import secrets
+import threading
+import time
+from contextlib import asynccontextmanager
+from pathlib import Path
+from typing import Any, AsyncIterator
+
+import httpx
+import uvicorn
+from fastapi import FastAPI, File, HTTPException, Request, UploadFile
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response, StreamingResponse
+from fastapi.staticfiles import StaticFiles
+
+from .config import ConfigManager, PROJECT_ROOT, is_safe_filename
+from .ingest_manager import IngestManager
+from .qr_gen import generate_qr_png_bytes, generate_qr_svg, viewer_url, wifi_qr_payload
+from .wifi_manager import apply_network_mode, get_wifi_status, is_nmcli_available, scan_wifi_networks
+
+logger = logging.getLogger("fpvfeedshare")
+
+WEB_DIR = PROJECT_ROOT / "web"
+STATIC_DIR = WEB_DIR / "static"
+TEMPLATES_DIR = WEB_DIR / "templates"
+
+ALLOWED_LOGO_EXT = {".png", ".svg", ".webp", ".jpg", ".jpeg"}
+ALLOWED_FRAME_EXT = {".png", ".webp"}
+MAX_LOGO_BYTES = 5 * 1024 * 1024
+MAX_FRAME_BYTES = 10 * 1024 * 1024
+ADMIN_COOKIE = "fpv_admin_session"
+
+
+class EventBroadcaster:
+    """Thread-safe pub/sub broker for Server-Sent Events (SSE)."""
+
+    def __init__(self) -> None:
+        self._loop: asyncio.AbstractEventLoop | None = None
+        self._subscribers: set[asyncio.Queue[tuple[str, dict[str, Any]]]] = set()
+
+    def attach_loop(self, loop: asyncio.AbstractEventLoop) -> None:
+        self._loop = loop
+
+    def subscribe(self) -> asyncio.Queue[tuple[str, dict[str, Any]]]:
+        q: asyncio.Queue[tuple[str, dict[str, Any]]] = asyncio.Queue(maxsize=32)
+        self._subscribers.add(q)
+        return q
+
+    def unsubscribe(self, q: asyncio.Queue[tuple[str, dict[str, Any]]]) -> None:
+        self._subscribers.discard(q)
+
+    def publish(self, event: str, payload: dict[str, Any]) -> None:
+        if not self._subscribers:
+            return
+        if self._loop and self._loop.is_running():
+            def _push() -> None:
+                for q in list(self._subscribers):
+                    try:
+                        q.put_nowait((event, payload))
+                    except asyncio.QueueFull:
+                        try:
+                            q.get_nowait()
+                            q.put_nowait((event, payload))
+                        except Exception:
+                            pass
+            self._loop.call_soon_threadsafe(_push)
+
+
+def _read_template(name: str) -> str:
+    path = TEMPLATES_DIR / name
+    if not path.exists():
+        raise HTTPException(status_code=404, detail=f"Template {name} missing")
+    return path.read_text(encoding="utf-8")
+
+
+def create_app(
+    data_dir: str | Path | None = None,
+    start_ingest: bool | None = None,
+) -> FastAPI:
+    """Application factory so tests can inject a temporary data directory."""
+    if start_ingest is None:
+        start_ingest = os.environ.get("FPVFEED_DISABLE_INGEST", "0") != "1"
+
+    cfg_mgr = ConfigManager(data_dir=data_dir)
+    broadcaster = EventBroadcaster()
+    ingest = IngestManager(
+        config_manager=cfg_mgr,
+        on_status_change=lambda st: broadcaster.publish("status", st),
+    )
+
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
+        broadcaster.attach_loop(asyncio.get_running_loop())
+        if start_ingest:
+            ingest.start()
+        yield
+        if start_ingest:
+            ingest.stop()
+
+    app = FastAPI(title="FPVFeedShare", version="1.0.0", lifespan=lifespan)
+    app.state.config_manager = cfg_mgr
+    app.state.ingest = ingest
+    app.state.broadcaster = broadcaster
+    sessions: set[str] = set()
+
+    def is_authenticated(request: Request) -> bool:
+        if not cfg_mgr.is_admin_password_set():
+            return True
+        token = request.cookies.get(ADMIN_COOKIE, "")
+        return bool(token and token in sessions)
+
+    def require_admin(request: Request) -> None:
+        if not is_authenticated(request):
+            raise HTTPException(status_code=401, detail="Admin authentication required")
+
+    if STATIC_DIR.exists():
+        app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
+
+    # ------------------------------------------------------------------ HTML views
+
+    @app.get("/", response_class=HTMLResponse)
+    async def viewer_page() -> HTMLResponse:
+        return HTMLResponse(_read_template("viewer.html"))
+
+    @app.get("/hdmi", response_class=HTMLResponse)
+    async def hdmi_page() -> HTMLResponse:
+        return HTMLResponse(_read_template("hdmi.html"))
+
+    @app.get("/admin", response_class=HTMLResponse)
+    async def admin_page() -> HTMLResponse:
+        return HTMLResponse(_read_template("admin.html"))
+
+    # ------------------------------------------------------------------ Admin Auth
+
+    @app.get("/api/admin/auth")
+    async def admin_auth_status(request: Request) -> JSONResponse:
+        return JSONResponse({
+            "password_set": cfg_mgr.is_admin_password_set(),
+            "authenticated": is_authenticated(request),
+        })
+
+    @app.post("/api/admin/login")
+    async def admin_login(request: Request) -> JSONResponse:
+        try:
+            body = await request.json()
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail="Invalid JSON body") from exc
+        password = str(body.get("password", "")) if isinstance(body, dict) else ""
+        if cfg_mgr.is_admin_password_set() and not cfg_mgr.check_admin_password(password):
+            raise HTTPException(status_code=401, detail="Incorrect admin password")
+        token = secrets.token_urlsafe(32)
+        sessions.add(token)
+        resp = JSONResponse({"ok": True, "password_set": cfg_mgr.is_admin_password_set()})
+        resp.set_cookie(
+            key=ADMIN_COOKIE,
+            value=token,
+            httponly=True,
+            samesite="lax",
+            path="/",
+        )
+        return resp
+
+    @app.post("/api/admin/logout")
+    async def admin_logout(request: Request) -> JSONResponse:
+        token = request.cookies.get(ADMIN_COOKIE, "")
+        sessions.discard(token)
+        resp = JSONResponse({"ok": True})
+        resp.delete_cookie(key=ADMIN_COOKIE, path="/")
+        return resp
+
+    @app.post("/api/admin/password")
+    async def admin_set_password(request: Request) -> JSONResponse:
+        require_admin(request)
+        try:
+            body = await request.json()
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail="Invalid JSON body") from exc
+        if not isinstance(body, dict):
+            raise HTTPException(status_code=400, detail="JSON body must be an object")
+        current_password = str(body.get("current_password", ""))
+        new_password = str(body.get("new_password", ""))
+
+        if cfg_mgr.is_admin_password_set() and not cfg_mgr.check_admin_password(current_password):
+            raise HTTPException(status_code=401, detail="Current password is incorrect")
+        if new_password and len(new_password) < 4:
+            raise HTTPException(status_code=400, detail="Password must be at least 4 characters")
+
+        cfg_mgr.set_admin_password(new_password)
+        sessions.clear()
+        broadcaster.publish("config", cfg_mgr.get_public())
+
+        resp = JSONResponse({"ok": True, "password_set": cfg_mgr.is_admin_password_set()})
+        if new_password:
+            token = secrets.token_urlsafe(32)
+            sessions.add(token)
+            resp.set_cookie(
+                key=ADMIN_COOKIE,
+                value=token,
+                httponly=True,
+                samesite="lax",
+                path="/",
+            )
+        else:
+            resp.delete_cookie(key=ADMIN_COOKIE, path="/")
+        return resp
+
+    # ------------------------------------------------------------------ Config & Status
+
+    @app.get("/api/config")
+    async def get_config() -> JSONResponse:
+        return JSONResponse(cfg_mgr.get_public())
+
+    @app.put("/api/config")
+    async def update_config(request: Request) -> JSONResponse:
+        require_admin(request)
+        try:
+            body = await request.json()
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail="Invalid JSON body") from exc
+        if not isinstance(body, dict):
+            raise HTTPException(status_code=400, detail="JSON body must be an object")
+        new_cfg, ingest_changed = cfg_mgr.update(body)
+        broadcaster.publish("config", new_cfg)
+        if ingest_changed and start_ingest:
+            ingest.restart()
+        return JSONResponse({"config": new_cfg, "ingest_restarted": bool(ingest_changed and start_ingest)})
+
+    @app.get("/api/status")
+    async def get_status() -> JSONResponse:
+        return JSONResponse(ingest.get_status())
+
+    @app.post("/api/restart")
+    async def restart_ingest(request: Request) -> JSONResponse:
+        require_admin(request)
+        if start_ingest:
+            ingest.restart()
+        return JSONResponse({"ok": True})
+
+    # ------------------------------------------------------------------ SSE live updates
+
+    @app.get("/api/events")
+    async def sse_events(request: Request) -> StreamingResponse:
+        q = broadcaster.subscribe()
+
+        async def event_stream() -> AsyncIterator[str]:
+            try:
+                # Immediately push initial snapshot so pages render without flicker.
+                pub = cfg_mgr.get_public()
+                last_qr_sig = (
+                    pub.get("hotspot", {}).get("effective_ip"),
+                    pub.get("hotspot", {}).get("qr_ready"),
+                    pub.get("network", {}).get("active_wifi_ssid"),
+                    pub.get("network", {}).get("active_wifi_password"),
+                )
+                yield f"event: config\ndata: {json.dumps(pub)}\n\n"
+                yield f"event: status\ndata: {json.dumps(ingest.get_status())}\n\n"
+                while True:
+                    if await request.is_disconnected():
+                        break
+                    try:
+                        evt, payload = await asyncio.wait_for(q.get(), timeout=2.0)
+                        if evt == "config":
+                            last_qr_sig = (
+                                payload.get("hotspot", {}).get("effective_ip"),
+                                payload.get("hotspot", {}).get("qr_ready"),
+                                payload.get("network", {}).get("active_wifi_ssid"),
+                                payload.get("network", {}).get("active_wifi_password"),
+                            )
+                        yield f"event: {evt}\ndata: {json.dumps(payload)}\n\n"
+                    except asyncio.TimeoutError:
+                        pub = cfg_mgr.get_public()
+                        qr_sig = (
+                            pub.get("hotspot", {}).get("effective_ip"),
+                            pub.get("hotspot", {}).get("qr_ready"),
+                            pub.get("network", {}).get("active_wifi_ssid"),
+                            pub.get("network", {}).get("active_wifi_password"),
+                        )
+                        if qr_sig != last_qr_sig:
+                            last_qr_sig = qr_sig
+                            yield f"event: config\ndata: {json.dumps(pub)}\n\n"
+                        yield f"event: status\ndata: {json.dumps(ingest.get_status())}\n\n"
+            finally:
+                broadcaster.unsubscribe(q)
+
+        return StreamingResponse(
+            event_stream(),
+            media_type="text/event-stream",
+            headers={
+                "Cache-Control": "no-cache",
+                "Connection": "keep-alive",
+                "X-Accel-Buffering": "no",
+            },
+        )
+
+    # ------------------------------------------------------------------ Network / Wi-Fi Mode
+
+    @app.get("/api/network/status")
+    async def network_status(request: Request) -> JSONResponse:
+        require_admin(request)
+        return JSONResponse(get_wifi_status(cfg_mgr.get()))
+
+    @app.get("/api/network/scan")
+    async def network_scan(request: Request) -> JSONResponse:
+        require_admin(request)
+        return JSONResponse({
+            "nmcli_available": is_nmcli_available(),
+            "networks": scan_wifi_networks(),
+        })
+
+    @app.post("/api/network/apply")
+    async def network_apply(request: Request) -> JSONResponse:
+        require_admin(request)
+        try:
+            body = await request.json()
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail="Invalid JSON body") from exc
+        if not isinstance(body, dict):
+            raise HTTPException(status_code=400, detail="JSON body must be an object")
+
+        patch: dict[str, Any] = {}
+        if isinstance(body.get("network"), dict):
+            patch["network"] = body["network"]
+        if isinstance(body.get("hotspot"), dict):
+            patch["hotspot"] = body["hotspot"]
+
+        new_cfg, _ = cfg_mgr.update(patch)
+        broadcaster.publish("config", new_cfg)
+
+        live = is_nmcli_available()
+        if live:
+            full_cfg = cfg_mgr.get()
+
+            def _switch_later() -> None:
+                time.sleep(0.5)
+                apply_network_mode(full_cfg)
+                broadcaster.publish("config", cfg_mgr.get_public())
+
+            threading.Thread(target=_switch_later, name="fpv-wifi-switch", daemon=True).start()
+
+        return JSONResponse({
+            "ok": True,
+            "applied_live": live,
+            "config": new_cfg,
+            "message": (
+                "Applying Wi-Fi mode on the Pi now…"
+                if live
+                else "Saved. Live Wi-Fi switching runs on the Raspberry Pi 4B."
+            ),
+        })
+
+    # ------------------------------------------------------------------ QR Codes
+
+    @app.get("/api/qr/wifi.svg")
+    async def qr_wifi_svg() -> Response:
+        pub = cfg_mgr.get_public()
+        net = pub.get("network", {})
+        hs = pub["hotspot"]
+        payload = wifi_qr_payload(
+            net.get("active_wifi_ssid") or hs["ssid"],
+            net.get("active_wifi_password", hs["password"]),
+        )
+        svg = generate_qr_svg(payload, fg="#0d1214", bg="#ffffff")
+        return Response(content=svg, media_type="image/svg+xml", headers={"Cache-Control": "no-cache"})
+
+    @app.get("/api/qr/viewer.svg")
+    async def qr_viewer_svg() -> Response:
+        hs = cfg_mgr.get_public()["hotspot"]
+        url = viewer_url(hs.get("effective_ip") or hs["ip"], int(hs.get("viewer_port", 8080)))
+        svg = generate_qr_svg(url, fg="#0d1214", bg="#ffffff")
+        return Response(content=svg, media_type="image/svg+xml", headers={"Cache-Control": "no-cache"})
+
+    @app.get("/api/qr/wifi.png")
+    async def qr_wifi_png() -> Response:
+        pub = cfg_mgr.get_public()
+        net = pub.get("network", {})
+        hs = pub["hotspot"]
+        payload = wifi_qr_payload(
+            net.get("active_wifi_ssid") or hs["ssid"],
+            net.get("active_wifi_password", hs["password"]),
+        )
+        return Response(content=generate_qr_png_bytes(payload), media_type="image/png")
+
+    @app.get("/api/qr/viewer.png")
+    async def qr_viewer_png() -> Response:
+        hs = cfg_mgr.get_public()["hotspot"]
+        url = viewer_url(hs.get("effective_ip") or hs["ip"], int(hs.get("viewer_port", 8080)))
+        return Response(content=generate_qr_png_bytes(url), media_type="image/png")
+
+    # ------------------------------------------------------------------ Asset uploads (logo / custom frame)
+
+    async def _save_asset(
+        upload: UploadFile,
+        kind: str,
+        allowed_ext: set[str],
+        max_bytes: int,
+    ) -> str:
+        raw_name = upload.filename or f"{kind}.png"
+        ext = Path(raw_name).suffix.lower()
+        if ext not in allowed_ext:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Unsupported file type '{ext}'. Allowed: {', '.join(sorted(allowed_ext))}",
+            )
+        data = await upload.read(max_bytes + 1)
+        if not data:
+            raise HTTPException(status_code=400, detail="Uploaded file is empty")
+        if len(data) > max_bytes:
+            raise HTTPException(status_code=413, detail=f"File exceeds {max_bytes // (1024 * 1024)} MB limit")
+
+        filename = f"{kind}_{int(time.time())}_{secrets.token_hex(4)}{ext}"
+        target = cfg_mgr.asset_path(filename)
+        if target is None:
+            raise HTTPException(status_code=400, detail="Invalid filename")
+        target.write_bytes(data)
+        return filename
+
+    def _delete_old_asset(filename: str) -> None:
+        if not filename:
+            return
+        old_path = cfg_mgr.asset_path(filename)
+        if old_path and old_path.exists():
+            try:
+                old_path.unlink()
+            except OSError:
+                pass
+
+    @app.post("/api/assets/logo")
+    async def upload_logo(request: Request, file: UploadFile = File(...)) -> JSONResponse:
+        require_admin(request)
+        filename = await _save_asset(file, "logo", ALLOWED_LOGO_EXT, MAX_LOGO_BYTES)
+        old_name = cfg_mgr.get()["overlay"].get("logo_filename", "")
+        new_cfg, ingest_changed = cfg_mgr.update({"overlay": {"logo_filename": filename}})
+        if old_name and old_name != filename:
+            _delete_old_asset(old_name)
+        broadcaster.publish("config", new_cfg)
+        if ingest_changed and start_ingest:
+            ingest.restart()
+        return JSONResponse({"filename": filename, "url": f"/assets/{filename}", "config": new_cfg})
+
+    @app.delete("/api/assets/logo")
+    async def delete_logo(request: Request) -> JSONResponse:
+        require_admin(request)
+        old_name = cfg_mgr.get()["overlay"].get("logo_filename", "")
+        new_cfg, ingest_changed = cfg_mgr.update({"overlay": {"logo_filename": ""}})
+        _delete_old_asset(old_name)
+        broadcaster.publish("config", new_cfg)
+        if ingest_changed and start_ingest:
+            ingest.restart()
+        return JSONResponse({"ok": True, "config": new_cfg})
+
+    @app.post("/api/assets/frame")
+    async def upload_frame(request: Request, file: UploadFile = File(...)) -> JSONResponse:
+        require_admin(request)
+        filename = await _save_asset(file, "frame", ALLOWED_FRAME_EXT, MAX_FRAME_BYTES)
+        old_name = cfg_mgr.get()["overlay"].get("frame_filename", "")
+        new_cfg, ingest_changed = cfg_mgr.update(
+            {"overlay": {"frame_filename": filename, "frame_style": "custom"}}
+        )
+        if old_name and old_name != filename:
+            _delete_old_asset(old_name)
+        broadcaster.publish("config", new_cfg)
+        if ingest_changed and start_ingest:
+            ingest.restart()
+        return JSONResponse({"filename": filename, "url": f"/assets/{filename}", "config": new_cfg})
+
+    @app.delete("/api/assets/frame")
+    async def delete_frame(request: Request) -> JSONResponse:
+        require_admin(request)
+        old_name = cfg_mgr.get()["overlay"].get("frame_filename", "")
+        cur_style = cfg_mgr.get()["overlay"].get("frame_style", "corners")
+        patch: dict[str, Any] = {"overlay": {"frame_filename": ""}}
+        if cur_style == "custom":
+            patch["overlay"]["frame_style"] = "corners"
+        new_cfg, ingest_changed = cfg_mgr.update(patch)
+        _delete_old_asset(old_name)
+        broadcaster.publish("config", new_cfg)
+        if ingest_changed and start_ingest:
+            ingest.restart()
+        return JSONResponse({"ok": True, "config": new_cfg})
+
+    @app.get("/assets/{filename}")
+    async def serve_asset(filename: str) -> FileResponse:
+        if not is_safe_filename(filename):
+            raise HTTPException(status_code=400, detail="Invalid asset name")
+        path = cfg_mgr.asset_path(filename)
+        if path is None or not path.exists():
+            raise HTTPException(status_code=404, detail="Asset not found")
+        return FileResponse(path, headers={"Cache-Control": "public, max-age=86400"})
+
+    # ------------------------------------------------------------------ WebRTC WHEP proxy
+
+    @app.post("/api/whep")
+    async def proxy_whep(request: Request) -> Response:
+        """Proxy WebRTC WHEP SDP exchange to local MediaMTX to avoid CORS on phones."""
+        port = int(cfg_mgr.get()["stream"].get("mediamtx_webrtc_port", 8889))
+        sdp_offer = await request.body()
+        try:
+            async with httpx.AsyncClient(timeout=5.0) as client:
+                resp = await client.post(
+                    f"http://127.0.0.1:{port}/live/whep",
+                    content=sdp_offer,
+                    headers={"Content-Type": "application/sdp"},
+                )
+        except httpx.RequestError as exc:
+            raise HTTPException(status_code=502, detail=f"MediaMTX WebRTC unavailable: {exc}") from exc
+
+        headers: dict[str, str] = {}
+        if "location" in resp.headers:
+            headers["Location"] = resp.headers["location"]
+        return Response(
+            content=resp.content,
+            status_code=resp.status_code,
+            media_type=resp.headers.get("content-type", "application/sdp"),
+            headers=headers,
+        )
+
+    return app
+
+
+app = create_app()
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="FPVFeedShare streaming hub server")
+    parser.add_argument("--host", default="0.0.0.0", help="Bind host (default: 0.0.0.0)")
+    parser.add_argument("--port", type=int, default=8080, help="Bind port (default: 8080)")
+    parser.add_argument("--log-level", default="info", help="Log level")
+    args = parser.parse_args()
+
+    logging.basicConfig(
+        level=getattr(logging, args.log_level.upper(), logging.INFO),
+        format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
+    )
+    uvicorn.run("src.server:app", host=args.host, port=args.port, log_level=args.log_level)
+
+
+if __name__ == "__main__":
+    main()

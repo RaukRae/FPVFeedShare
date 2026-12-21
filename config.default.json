@@ -1,0 +1,53 @@
+{
+  "hotspot": {
+    "ssid": "FPV-Live",
+    "password": "fpv12345",
+    "ip": "10.42.0.1",
+    "band": "5ghz",
+    "viewer_port": 8080
+  },
+  "network": {
+    "mode": "hotspot",
+    "client_ssid": "",
+    "client_password": "",
+    "fallback_to_hotspot": true
+  },
+  "input": {
+    "mode": "auto",
+    "rtsp_url": "",
+    "usb_bitrate_mbps": 20,
+    "usb_osd": true,
+    "usb_screen_share": false
+  },
+  "stream": {
+    "preset": "friends",
+    "gathering_bitrate_kbps": 2200,
+    "gathering_fps": 30,
+    "gathering_height": 720,
+    "mediamtx_rtsp_port": 8554,
+    "mediamtx_webrtc_port": 8889,
+    "mediamtx_api_port": 9997,
+    "demo_mode": false
+  },
+  "hdmi": {
+    "show_qr": true,
+    "qr_position": "bottom-right",
+    "show_status_badge": true
+  },
+  "overlay": {
+    "enabled": true,
+    "pilot_name": "FPV Pilot",
+    "subtitle": "Live Goggles Feed",
+    "logo_filename": "",
+    "logo_position": "top-left",
+    "logo_size_px": 96,
+    "frame_style": "corners",
+    "frame_filename": "",
+    "accent_color": "#00e5ff",
+    "burn_in_rtsp": false
+  },
+  "admin": {
+    "password_hash": "",
+    "password_salt": ""
+  }
+}

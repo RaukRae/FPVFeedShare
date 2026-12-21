@@ -1,0 +1,248 @@
+"""Raspberry Pi 4B Wi-Fi mode manager (Hotspot vs. Client Wi-Fi with safe fallback)."""
+
+from __future__ import annotations
+
+import argparse
+import logging
+import os
+import re
+import shutil
+import subprocess
+from typing import Any
+
+from .config import ConfigManager, PROJECT_ROOT, detect_local_ip
+
+logger = logging.getLogger(__name__)
+
+HOTSPOT_CON = "fpv-hotspot"
+CLIENT_CON = "fpv-client"
+SETUP_HOTSPOT_SH = PROJECT_ROOT / "pi" / "setup-hotspot.sh"
+
+_SPLIT_UNESCAPED_COLON = re.compile(r"(?<!\\):")
+
+
+def is_nmcli_available() -> bool:
+    """Return True if NetworkManager's nmcli CLI is installed (Raspberry Pi OS Bookworm)."""
+    return shutil.which("nmcli") is not None
+
+
+def _unescape_nmcli(field: str) -> str:
+    return field.replace("\\:", ":").replace("\\\\", "\\")
+
+
+def parse_nmcli_scan_output(stdout: str) -> list[dict[str, Any]]:
+    """Parse `nmcli -t -f SSID,SIGNAL,SECURITY dev wifi list` into unique networks."""
+    best: dict[str, dict[str, Any]] = {}
+    for raw_line in stdout.splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        parts = _SPLIT_UNESCAPED_COLON.split(line)
+        if len(parts) < 2:
+            continue
+        ssid = _unescape_nmcli(parts[0]).strip()
+        if not ssid:
+            continue
+        try:
+            signal = int(parts[1])
+        except ValueError:
+            signal = 0
+        security = _unescape_nmcli(":".join(parts[2:])).strip() if len(parts) >= 3 else ""
+        if ssid not in best or signal > best[ssid]["signal"]:
+            best[ssid] = {"ssid": ssid, "signal": signal, "security": security or "Open"}
+    return sorted(best.values(), key=lambda item: item["signal"], reverse=True)
+
+
+def scan_wifi_networks(iface: str = "wlan0") -> list[dict[str, Any]]:
+    """Scan nearby Wi-Fi networks using nmcli; returns [] when unavailable."""
+    if not is_nmcli_available():
+        return []
+    try:
+        res = subprocess.run(
+            ["nmcli", "-t", "-f", "SSID,SIGNAL,SECURITY", "dev", "wifi", "list", "ifname", iface, "--rescan", "yes"],
+            capture_output=True,
+            text=True,
+            timeout=15,
+            check=False,
+        )
+        if res.returncode != 0:
+            return []
+        return parse_nmcli_scan_output(res.stdout)
+    except Exception as exc:
+        logger.warning("Wi-Fi scan failed: %s", exc)
+        return []
+
+
+def _get_connected_ssid(iface: str = "wlan0") -> str:
+    if not is_nmcli_available():
+        return ""
+    try:
+        res = subprocess.run(
+            ["nmcli", "-t", "-f", "ACTIVE,SSID,DEVICE", "dev", "wifi"],
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=False,
+        )
+        for line in res.stdout.splitlines():
+            parts = _SPLIT_UNESCAPED_COLON.split(line.strip())
+            if len(parts) >= 3 and parts[0] == "yes" and parts[2] == iface:
+                return _unescape_nmcli(parts[1])
+    except Exception:
+        pass
+    return ""
+
+
+def get_wifi_status(cfg: dict[str, Any], iface: str = "wlan0") -> dict[str, Any]:
+    """Return current Wi-Fi status for the Admin UI."""
+    net = cfg.get("network", {})
+    return {
+        "nmcli_available": is_nmcli_available(),
+        "configured_mode": net.get("mode", "hotspot"),
+        "client_ssid": net.get("client_ssid", ""),
+        "fallback_to_hotspot": bool(net.get("fallback_to_hotspot", True)),
+        "connected_ssid": _get_connected_ssid(iface),
+        "ip": detect_local_ip(),
+        "iface": iface,
+    }
+
+
+def _start_hotspot(cfg: dict[str, Any], iface: str = "wlan0") -> dict[str, Any]:
+    hs = cfg.get("hotspot", {})
+    ssid = str(hs.get("ssid", "FPV-Live"))
+    password = str(hs.get("password", "fpv12345"))
+    ip = str(hs.get("ip", "10.42.0.1"))
+    env = {
+        **os.environ,
+        "FPV_SSID": ssid,
+        "FPV_PASS": password,
+        "FPV_IP_CIDR": f"{ip}/24",
+    }
+    subprocess.run(["nmcli", "connection", "down", CLIENT_CON], capture_output=True, check=False)
+    res = subprocess.run(
+        ["bash", str(SETUP_HOTSPOT_SH), iface],
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    if res.returncode != 0:
+        err = (res.stderr or res.stdout).strip()
+        logger.error("Failed to start hotspot: %s", err)
+        return {
+            "ok": False,
+            "applied_live": True,
+            "active_mode": "hotspot",
+            "message": f"Hotspot setup failed: {err}",
+        }
+    return {
+        "ok": True,
+        "applied_live": True,
+        "active_mode": "hotspot",
+        "ip": ip,
+        "message": f"Hotspot '{ssid}' is active at http://{ip}/",
+    }
+
+
+def apply_network_mode(cfg: dict[str, Any], iface: str = "wlan0") -> dict[str, Any]:
+    """Apply configured Wi-Fi mode ('hotspot' or 'client') on the Raspberry Pi."""
+    net = cfg.get("network", {})
+    mode = str(net.get("mode", "hotspot"))
+    if not is_nmcli_available():
+        return {
+            "ok": True,
+            "applied_live": False,
+            "active_mode": mode,
+            "message": "Saved. Live Wi-Fi switching runs on the Raspberry Pi 4B.",
+        }
+
+    if mode != "client":
+        return _start_hotspot(cfg, iface=iface)
+
+    client_ssid = str(net.get("client_ssid", "")).strip()
+    client_password = str(net.get("client_password", ""))
+    fallback = bool(net.get("fallback_to_hotspot", True))
+
+    if not client_ssid:
+        if fallback:
+            res = _start_hotspot(cfg, iface=iface)
+            res["fell_back"] = True
+            res["message"] = "No client Wi-Fi SSID configured; running hotspot."
+            return res
+        return {
+            "ok": False,
+            "applied_live": True,
+            "active_mode": "client",
+            "message": "Client Wi-Fi SSID is empty.",
+        }
+
+    # Bring down hotspot and recreate client profile cleanly.
+    subprocess.run(["nmcli", "connection", "down", HOTSPOT_CON], capture_output=True, check=False)
+    subprocess.run(["nmcli", "connection", "delete", CLIENT_CON], capture_output=True, check=False)
+
+    add_cmd = [
+        "nmcli", "connection", "add",
+        "type", "wifi",
+        "ifname", iface,
+        "con-name", CLIENT_CON,
+        "autoconnect", "no",
+        "ssid", client_ssid,
+    ]
+    if client_password:
+        add_cmd += ["wifi-sec.key-mgmt", "wpa-psk", "wifi-sec.psk", client_password]
+
+    add_res = subprocess.run(add_cmd, capture_output=True, text=True, timeout=15, check=False)
+    if add_res.returncode == 0:
+        up_res = subprocess.run(
+            ["nmcli", "--wait", "20", "connection", "up", CLIENT_CON],
+            capture_output=True,
+            text=True,
+            timeout=25,
+            check=False,
+        )
+        if up_res.returncode == 0:
+            ip = detect_local_ip()
+            return {
+                "ok": True,
+                "applied_live": True,
+                "active_mode": "client",
+                "ip": ip,
+                "message": f"Joined '{client_ssid}' at {ip}.",
+            }
+        err = (up_res.stderr or up_res.stdout).strip()
+    else:
+        err = (add_res.stderr or add_res.stdout).strip()
+
+    logger.warning("Could not join Wi-Fi '%s': %s", client_ssid, err)
+    if fallback:
+        fb = _start_hotspot(cfg, iface=iface)
+        fb["ok"] = False
+        fb["fell_back"] = True
+        fb["message"] = f"Could not join '{client_ssid}'; fell back to hotspot."
+        return fb
+
+    return {
+        "ok": False,
+        "applied_live": True,
+        "active_mode": "client",
+        "fell_back": False,
+        "message": f"Could not join '{client_ssid}': {err}",
+    }
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="FPVFeedShare Wi-Fi mode manager")
+    parser.add_argument("--apply-boot", action="store_true", help="Apply configured Wi-Fi mode on boot")
+    parser.add_argument("--iface", default="wlan0", help="Wireless interface (default: wlan0)")
+    args = parser.parse_args()
+
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
+    if args.apply_boot:
+        cfg = ConfigManager().get()
+        result = apply_network_mode(cfg, iface=args.iface)
+        logger.info("Boot Wi-Fi apply result: %s", result)
+
+
+if __name__ == "__main__":
+    main()

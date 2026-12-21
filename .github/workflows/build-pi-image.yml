@@ -1,0 +1,66 @@
+name: Build Raspberry Pi Image
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Image version label (e.g. 1.0.0)"
+        required: false
+        default: "dev"
+        type: string
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  build-pi-image:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Determine version
+        id: ver
+        run: |
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            echo "version=${GITHUB_REF_NAME}" >> "$GITHUB_OUTPUT"
+          else
+            echo "version=${{ github.event.inputs.version || 'dev' }}" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Install image-building tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            qemu-user-static binfmt-support parted dosfstools e2fsprogs xz-utils curl udev
+
+      - name: Register QEMU binfmt handlers
+        run: |
+          sudo update-binfmts --enable qemu-aarch64 || true
+
+      - name: Build Raspberry Pi 4B image (.img.xz)
+        run: |
+          sudo bash pi/image-builder/build-image.sh "${{ steps.ver.outputs.version }}"
+
+      - name: Upload image artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: fpvfeedshare-${{ steps.ver.outputs.version }}-arm64-image
+          path: |
+            dist/fpvfeedshare-*.img.xz
+            dist/fpvfeedshare-*.img.xz.sha256
+          retention-days: 30
+
+      - name: Publish GitHub Release (on version tag)
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/fpvfeedshare-*.img.xz
+            dist/fpvfeedshare-*.img.xz.sha256
+          generate_release_notes: true
