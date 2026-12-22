@@ -6,7 +6,7 @@ from pathlib import Path
 
 from src.config import ConfigManager, is_safe_filename
 from src.qr_gen import generate_qr_png_bytes, generate_qr_svg, viewer_url, wifi_qr_payload
-from src.rtsp_discovery import discover_rtsp_candidates
+from src.rtsp_discovery import discover_rtsp_candidates, normalize_rtsp_url
 from src.wifi_manager import parse_nmcli_scan_output
 
 
@@ -51,6 +51,11 @@ def test_safe_filename_and_rtsp_leases(tmp_path: Path):
     assert is_safe_filename("../evil.png") is False
     assert is_safe_filename("a/b.png") is False
 
+    assert normalize_rtsp_url("rtsp//:192.168.1.193:8554/live") == "rtsp://192.168.1.193:8554/live"
+    assert normalize_rtsp_url("192.168.1.193") == "rtsp://192.168.1.193:8554/live"
+    assert normalize_rtsp_url("192.168.1.193:8554") == "rtsp://192.168.1.193:8554/live"
+    assert normalize_rtsp_url("rtsp://10.42.0.99/live") == "rtsp://10.42.0.99:8554/live"
+
     lease_file = tmp_path / "dnsmasq.leases"
     lease_file.write_text(
         "1700000000 aa:bb:cc:dd:ee:01 10.42.0.25 dji-goggles *\n"
@@ -58,11 +63,11 @@ def test_safe_filename_and_rtsp_leases(tmp_path: Path):
         encoding="utf-8",
     )
     candidates = discover_rtsp_candidates(
-        configured_url="rtsp://10.42.0.99/live",
+        configured_url="rtsp://10.42.0.99:8554/live",
         self_ip="10.42.0.1",
         lease_files=[str(lease_file)],
     )
-    assert candidates[0] == "rtsp://10.42.0.99/live"
+    assert candidates[0] == "rtsp://10.42.0.99:8554/live"
     assert "rtsp://10.42.0.25:8554/live" in candidates
     assert "rtsp://10.42.0.25/live" in candidates
     assert candidates.index("rtsp://10.42.0.25:8554/live") < candidates.index("rtsp://10.42.0.25/live")
@@ -86,6 +91,7 @@ def test_wifi_scan_parser_and_network_mode_config(tmp_path: Path):
     mgr = ConfigManager(data_dir=tmp_path)
     pub_hs = mgr.get_public()
     assert pub_hs["network"]["mode"] == "hotspot"
+    assert pub_hs["network"]["show_wifi_qr"] is True
     assert pub_hs["network"]["active_wifi_ssid"] == "FPV-Live"
 
     mgr.update({
@@ -98,8 +104,17 @@ def test_wifi_scan_parser_and_network_mode_config(tmp_path: Path):
     })
     pub_client = mgr.get_public()
     assert pub_client["network"]["mode"] == "client"
-    assert pub_client["network"]["active_wifi_ssid"] == "ClubWiFi"
-    assert pub_client["network"]["active_wifi_password"] == "secret"
+    assert pub_client["network"]["client_password"] == ""
+    assert pub_client["network"]["client_password_set"] is True
+    # Note: on machines where 10.42.0.1 isn't bound locally, show_wifi_qr is False
+    if not pub_client["network"]["fell_back"]:
+        assert pub_client["network"]["show_wifi_qr"] is False
+        assert pub_client["network"]["active_wifi_ssid"] == ""
+        assert pub_client["network"]["active_wifi_password"] == ""
+
+    # Blank password update keeps existing stored password
+    mgr.update({"network": {"client_password": ""}})
+    assert mgr.get()["network"]["client_password"] == "secret"
 
     # Invalid mode falls back to hotspot
     mgr.update({"network": {"mode": "bogus"}})
@@ -119,25 +134,31 @@ def test_qr_ready_and_client_fallback_detection(tmp_path: Path, monkeypatch):
         }
     })
 
-    # No DHCP IP yet -> qr_ready is False
+    # No DHCP IP yet -> qr_ready is False, Wi-Fi QR hidden, password never exposed
     monkeypatch.setattr(cfg_mod, "_is_local_ip", lambda _ip: False)
     monkeypatch.setattr(cfg_mod, "detect_local_ip", lambda: "127.0.0.1")
     pub_wait = mgr.get_public()
     assert pub_wait["hotspot"]["qr_ready"] is False
     assert pub_wait["network"]["fell_back"] is False
+    assert pub_wait["network"]["show_wifi_qr"] is False
+    assert pub_wait["network"]["client_password"] == ""
+    assert pub_wait["network"]["client_password_set"] is True
 
-    # DHCP IP assigned -> qr_ready is True with client Wi-Fi
+    # DHCP IP assigned -> viewer QR ready, Wi-Fi QR still hidden in client mode
     monkeypatch.setattr(cfg_mod, "detect_local_ip", lambda: "192.168.10.44")
     pub_client = mgr.get_public()
     assert pub_client["hotspot"]["qr_ready"] is True
     assert pub_client["hotspot"]["effective_ip"] == "192.168.10.44"
-    assert pub_client["network"]["active_wifi_ssid"] == "ClubWiFi"
+    assert pub_client["network"]["show_wifi_qr"] is False
+    assert pub_client["network"]["active_wifi_ssid"] == ""
+    assert pub_client["network"]["active_wifi_password"] == ""
     assert pub_client["network"]["fell_back"] is False
 
-    # Hotspot IP is active locally -> Pi fell back to hotspot
+    # Hotspot IP is active locally -> Pi fell back to hotspot, Wi-Fi QR shown again
     monkeypatch.setattr(cfg_mod, "_is_local_ip", lambda ip: ip == "10.42.0.1")
     pub_fb = mgr.get_public()
     assert pub_fb["hotspot"]["qr_ready"] is True
     assert pub_fb["hotspot"]["effective_ip"] == "10.42.0.1"
+    assert pub_fb["network"]["show_wifi_qr"] is True
     assert pub_fb["network"]["active_wifi_ssid"] == "FPV-Live"
     assert pub_fb["network"]["fell_back"] is True

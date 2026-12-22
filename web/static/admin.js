@@ -66,7 +66,10 @@
     setActiveButtons("input-mode-buttons", "mode", inp.mode || "auto");
     setNetworkModeUi(net.mode || "hotspot");
     $("net-client-ssid").value = net.client_ssid || "";
-    $("net-client-pass").value = net.client_password || "";
+    $("net-client-pass").value = "";
+    $("net-client-pass").placeholder = net.client_password_set
+      ? "Saved (leave blank to keep)"
+      : "Leave empty for open Wi-Fi";
     $("net-fallback").checked = net.fallback_to_hotspot !== false;
 
     $("gathering-bitrate").value = st.gathering_bitrate_kbps ?? 2200;
@@ -197,10 +200,13 @@
       network: {
         mode: selectedNetMode,
         client_ssid: $("net-client-ssid").value,
-        client_password: $("net-client-pass").value,
         fallback_to_hotspot: $("net-fallback").checked,
       },
     };
+    const newClientPw = $("net-client-pass").value;
+    if (newClientPw) {
+      payload.network.client_password = newClientPw;
+    }
     try {
       const resp = await fetch("/api/network/apply", {
         method: "POST",

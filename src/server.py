@@ -256,6 +256,7 @@ def create_app(
                 last_qr_sig = (
                     pub.get("hotspot", {}).get("effective_ip"),
                     pub.get("hotspot", {}).get("qr_ready"),
+                    pub.get("network", {}).get("show_wifi_qr"),
                     pub.get("network", {}).get("active_wifi_ssid"),
                     pub.get("network", {}).get("active_wifi_password"),
                 )
@@ -270,6 +271,7 @@ def create_app(
                             last_qr_sig = (
                                 payload.get("hotspot", {}).get("effective_ip"),
                                 payload.get("hotspot", {}).get("qr_ready"),
+                                payload.get("network", {}).get("show_wifi_qr"),
                                 payload.get("network", {}).get("active_wifi_ssid"),
                                 payload.get("network", {}).get("active_wifi_password"),
                             )
@@ -279,6 +281,7 @@ def create_app(
                         qr_sig = (
                             pub.get("hotspot", {}).get("effective_ip"),
                             pub.get("hotspot", {}).get("qr_ready"),
+                            pub.get("network", {}).get("show_wifi_qr"),
                             pub.get("network", {}).get("active_wifi_ssid"),
                             pub.get("network", {}).get("active_wifi_password"),
                         )
@@ -361,6 +364,8 @@ def create_app(
     async def qr_wifi_svg() -> Response:
         pub = cfg_mgr.get_public()
         net = pub.get("network", {})
+        if not net.get("show_wifi_qr"):
+            raise HTTPException(status_code=404, detail="Wi-Fi QR code is only available in hotspot mode")
         hs = pub["hotspot"]
         payload = wifi_qr_payload(
             net.get("active_wifi_ssid") or hs["ssid"],
@@ -380,6 +385,8 @@ def create_app(
     async def qr_wifi_png() -> Response:
         pub = cfg_mgr.get_public()
         net = pub.get("network", {})
+        if not net.get("show_wifi_qr"):
+            raise HTTPException(status_code=404, detail="Wi-Fi QR code is only available in hotspot mode")
         hs = pub["hotspot"]
         payload = wifi_qr_payload(
             net.get("active_wifi_ssid") or hs["ssid"],

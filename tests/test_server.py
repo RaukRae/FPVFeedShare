@@ -163,8 +163,20 @@ def test_network_endpoints_and_auth(tmp_path: Path):
         json={"network": {"mode": "client", "client_ssid": "FieldNet", "client_password": "pw123", "fallback_to_hotspot": True}},
     )
     assert r_apply.status_code == 200
-    assert r_apply.json()["config"]["network"]["mode"] == "client"
-    assert r_apply.json()["config"]["network"]["active_wifi_ssid"] == "FieldNet"
+    net_cfg = r_apply.json()["config"]["network"]
+    assert net_cfg["mode"] == "client"
+    assert net_cfg["client_password"] == ""
+    assert net_cfg["client_password_set"] is True
+    assert net_cfg["show_wifi_qr"] is False
+
+    # In client mode, Wi-Fi QR is hidden (404) while viewer QR remains available (200)
+    assert owner.get("/api/qr/wifi.svg").status_code == 404
+    assert owner.get("/api/qr/wifi.png").status_code == 404
+    assert owner.get("/api/qr/viewer.svg").status_code == 200
+
+    # Back to hotspot mode -> Wi-Fi QR is available again
+    assert owner.post("/api/network/apply", json={"network": {"mode": "hotspot"}}).status_code == 200
+    assert owner.get("/api/qr/wifi.svg").status_code == 200
 
     # Lock admin and verify network endpoints are protected
     assert owner.post("/api/admin/password", json={"new_password": "lock"}).status_code == 200

@@ -233,30 +233,35 @@ class ConfigManager:
             hs = out.setdefault("hotspot", {})
             net = out.setdefault("network", {})
             hotspot_ip = str(hs.get("ip", "10.42.0.1")).strip() or "10.42.0.1"
+            raw_client_pw = str(net.get("client_password", ""))
+            net["client_password"] = ""
+            net["client_password_set"] = bool(raw_client_pw)
+
             if net.get("mode") == "client":
                 if _is_local_ip(hotspot_ip):
                     # Pi fell back to its own hotspot while configured for client mode.
                     hs["effective_ip"] = hotspot_ip
+                    net["show_wifi_qr"] = True
                     net["active_wifi_ssid"] = str(hs.get("ssid", "FPV-Live"))
                     net["active_wifi_password"] = str(hs.get("password", ""))
                     net["fell_back"] = True
                 else:
                     hs["effective_ip"] = detect_local_ip()
-                    client_ssid = str(net.get("client_ssid", "")).strip()
-                    net["active_wifi_ssid"] = client_ssid or str(hs.get("ssid", "FPV-Live"))
-                    net["active_wifi_password"] = (
-                        str(net.get("client_password", "")) if client_ssid else str(hs.get("password", ""))
-                    )
+                    net["show_wifi_qr"] = False
+                    net["active_wifi_ssid"] = ""
+                    net["active_wifi_password"] = ""
                     net["fell_back"] = False
             else:
                 hs["effective_ip"] = resolve_viewer_ip(hotspot_ip)
+                net["show_wifi_qr"] = True
                 net["active_wifi_ssid"] = str(hs.get("ssid", "FPV-Live"))
                 net["active_wifi_password"] = str(hs.get("password", ""))
                 net["fell_back"] = False
+
             hs["qr_ready"] = bool(
                 hs["effective_ip"]
                 and hs["effective_ip"] != "127.0.0.1"
-                and net["active_wifi_ssid"]
+                and (not net["show_wifi_qr"] or net["active_wifi_ssid"])
             )
             return out
 
@@ -289,6 +294,16 @@ class ConfigManager:
         with self._lock:
             old = self._config
             safe_patch = {k: v for k, v in patch.items() if k != "admin"}
+            if isinstance(safe_patch.get("network"), dict):
+                net_patch = copy.deepcopy(safe_patch["network"])
+                if "client_password" in net_patch and (net_patch["client_password"] is None or net_patch["client_password"] == ""):
+                    net_patch.pop("client_password", None)
+                net_patch.pop("client_password_set", None)
+                net_patch.pop("show_wifi_qr", None)
+                net_patch.pop("active_wifi_ssid", None)
+                net_patch.pop("active_wifi_password", None)
+                net_patch.pop("fell_back", None)
+                safe_patch["network"] = net_patch
             merged = validate_and_clamp_config(deep_merge(old, safe_patch))
             merged["admin"] = copy.deepcopy(old.get("admin", {"password_hash": "", "password_salt": ""}))
             ingest_changed = (

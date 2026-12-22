@@ -37,13 +37,13 @@
     </div>
 
     <aside class="qr-hud pos-bottom-right is-hidden" id="qr-hud" aria-label="Join and Watch QR Codes">
-      <div class="qr-card">
+      <div class="qr-card" id="qr-wifi-card">
         <div class="qr-step">1. Join Wi-Fi</div>
         <div class="qr-frame"><img id="qr-wifi-img" alt="Wi-Fi QR Code"></div>
         <div class="qr-meta" id="qr-ssid-meta">FPV-Live</div>
       </div>
-      <div class="qr-card">
-        <div class="qr-step">2. Watch Live</div>
+      <div class="qr-card" id="qr-viewer-card">
+        <div class="qr-step" id="qr-viewer-step">2. Watch Live</div>
         <div class="qr-frame"><img id="qr-viewer-img" alt="Watch Live QR Code"></div>
         <div class="qr-meta" id="qr-url-meta"></div>
       </div>

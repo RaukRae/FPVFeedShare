@@ -84,11 +84,21 @@
 
       setCornerClass(qrHud, hdmi.qr_position || "bottom-right");
       const net = cfg.network || {};
+      const showWifiQr = Boolean(net.show_wifi_qr);
+      const wifiCard = document.getElementById("qr-wifi-card");
+      const viewerStep = document.getElementById("qr-viewer-step");
+      if (wifiCard) {
+        wifiCard.style.display = showWifiQr ? "flex" : "none";
+      }
+      if (viewerStep) {
+        viewerStep.textContent = showWifiQr ? "2. Watch Live" : "Scan to Watch";
+      }
+
       const wifiSsid = net.active_wifi_ssid || hs.ssid || "FPV-Live";
       const wifiPass = net.active_wifi_password !== undefined ? net.active_wifi_password : (hs.password || "");
       const ssidEl = document.getElementById("qr-ssid-meta");
       if (ssidEl) {
-        ssidEl.textContent = wifiPass ? `${wifiSsid} · ${wifiPass}` : wifiSsid;
+        ssidEl.textContent = showWifiQr ? (wifiPass ? `${wifiSsid} · ${wifiPass}` : wifiSsid) : "";
       }
       const urlEl = document.getElementById("qr-url-meta");
       const targetIp = hs.effective_ip || hs.ip || "10.42.0.1";
@@ -98,15 +108,12 @@
       }
       const wifiImg = document.getElementById("qr-wifi-img");
       const viewerImg = document.getElementById("qr-viewer-img");
-      const stamp = encodeURIComponent(`${wifiSsid}|${wifiPass}|${targetIp}|${hs.viewer_port}`);
+      const stamp = encodeURIComponent(`${showWifiQr ? 1 : 0}|${wifiSsid}|${wifiPass}|${targetIp}|${hs.viewer_port}`);
 
       const revealIfReady = () => {
-        if (
-          qrHud.dataset.allowed === "1" &&
-          qrHud.dataset.stamp === stamp &&
-          wifiImg && wifiImg.complete && wifiImg.naturalWidth > 0 &&
-          viewerImg && viewerImg.complete && viewerImg.naturalWidth > 0
-        ) {
+        const wifiOk = !showWifiQr || (wifiImg && wifiImg.complete && wifiImg.naturalWidth > 0);
+        const viewerOk = Boolean(viewerImg && viewerImg.complete && viewerImg.naturalWidth > 0);
+        if (qrHud.dataset.allowed === "1" && qrHud.dataset.stamp === stamp && wifiOk && viewerOk) {
           qrHud.classList.remove("is-hidden");
         }
       };
@@ -115,9 +122,15 @@
         qrHud.dataset.stamp = stamp;
         qrHud.classList.add("is-hidden");
         if (wifiImg) {
-          wifiImg.onload = revealIfReady;
-          wifiImg.onerror = () => qrHud.classList.add("is-hidden");
-          wifiImg.src = `/api/qr/wifi.svg?t=${stamp}`;
+          if (showWifiQr) {
+            wifiImg.onload = revealIfReady;
+            wifiImg.onerror = () => qrHud.classList.add("is-hidden");
+            wifiImg.src = `/api/qr/wifi.svg?t=${stamp}`;
+          } else {
+            wifiImg.onload = null;
+            wifiImg.onerror = null;
+            wifiImg.removeAttribute("src");
+          }
         }
         if (viewerImg) {
           viewerImg.onload = revealIfReady;

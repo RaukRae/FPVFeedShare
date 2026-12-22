@@ -424,9 +424,10 @@ class IngestManager:
                 continue
 
             if mode in ("auto", "rtsp"):
+                active_ip = self.config_manager.get_public()["hotspot"].get("effective_ip") or cfg["hotspot"].get("ip", "10.42.0.1")
                 rtsp_url = find_active_rtsp_url(
                     configured_url=cfg["input"].get("rtsp_url", ""),
-                    self_ip=cfg["hotspot"].get("ip", "10.42.0.1"),
+                    self_ip=active_ip,
                 )
                 if rtsp_url:
                     self._run_subprocess_session(cfg, "rtsp", rtsp_url=rtsp_url)
