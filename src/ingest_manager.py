@@ -168,7 +168,7 @@ class IngestManager:
         ov = cfg["overlay"]
 
         if preset == "friends" and not (source_kind == "rtsp" and ov.get("burn_in_rtsp")):
-            return ["-c:v", "copy"]
+            return ["-c:v", "copy", "-bsf:v", "dump_extra"]
 
         height = int(stream_cfg["gathering_height"])
         fps = int(stream_cfg["gathering_fps"])
@@ -180,9 +180,8 @@ class IngestManager:
             args += [
                 "-c:v", "h264_v4l2m2m",
                 "-b:v", f"{bitrate_k}k",
-                "-maxrate", f"{int(bitrate_k * 1.2)}k",
-                "-bufsize", f"{bitrate_k}k",
                 "-g", str(fps),
+                "-bf", "0",
                 "-pix_fmt", "yuv420p",
             ]
         else:
@@ -209,8 +208,11 @@ class IngestManager:
 
         if source_kind == "usb":
             cmd += [
-                "-fflags", "nobuffer",
+                "-fflags", "+genpts+nobuffer",
                 "-flags", "low_delay",
+                "-use_wallclock_as_timestamps", "1",
+                "-probesize", "500000",
+                "-analyzeduration", "1000000",
                 "-f", "h264",
                 "-framerate", "50",
                 "-i", "pipe:0",

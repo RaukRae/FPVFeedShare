@@ -8,11 +8,28 @@ IFACE="${1:-wlan0}"
 SSID="${FPV_SSID:-FPV-Live}"
 PASS="${FPV_PASS:-fpv12345}"
 IP_CIDR="${FPV_IP_CIDR:-10.42.0.1/24}"
+REGDOM="${WIFI_REGDOM:-US}"
 
 if ! command -v nmcli >/dev/null 2>&1; then
   echo "ERROR: nmcli (NetworkManager) is required." >&2
   exit 1
 fi
+
+# Unblock Wi-Fi radio and ensure NetworkManager manages the interface
+command -v rfkill >/dev/null 2>&1 && rfkill unblock wifi || true
+command -v iw >/dev/null 2>&1 && iw reg set "$REGDOM" || true
+nmcli radio wifi on || true
+nmcli dev set "$IFACE" managed yes || true
+
+# Wait up to 20s for wlan0 firmware/driver to become ready after boot
+for _ in $(seq 1 20); do
+  STATE="$(nmcli -t -f DEVICE,STATE dev 2>/dev/null | awk -F: -v d="$IFACE" '$1==d {print $2}')"
+  if [[ -n "$STATE" && "$STATE" != "unmanaged" && "$STATE" != "unavailable" ]]; then
+    echo "Interface $IFACE is ready (state: $STATE)."
+    break
+  fi
+  sleep 1
+done
 
 nmcli connection delete "$CON_NAME" >/dev/null 2>&1 || true
 
@@ -26,6 +43,9 @@ create_ap() {
     802-11-wireless.band "$band" \
     802-11-wireless.channel "$channel" \
     wifi-sec.key-mgmt wpa-psk \
+    wifi-sec.proto rsn \
+    wifi-sec.pairwise ccmp \
+    wifi-sec.group ccmp \
     wifi-sec.psk "$PASS" \
     ipv4.method shared \
     ipv4.addresses "$IP_CIDR" \

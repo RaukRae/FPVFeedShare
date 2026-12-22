@@ -65,17 +65,26 @@
           if (this.video.srcObject !== stream) {
             this.video.srcObject = stream;
           }
+          const markPlaying = () => {
+            if (this.video.videoWidth > 0) {
+              this.video.classList.add("is-playing");
+              this.retryDelay = 1200;
+              this.onState("playing");
+            }
+          };
+          this.video.onloadeddata = markPlaying;
+          this.video.onplaying = markPlaying;
           this.video.play().catch(() => {});
-          this.video.classList.add("is-playing");
-          this.retryDelay = 1200;
-          this.onState("playing");
+          markPlaying();
         };
 
         pc.onconnectionstatechange = () => {
           const st = pc.connectionState;
           if (st === "connected") {
             this.retryDelay = 1200;
-            this.onState("playing");
+            if (this.video.videoWidth > 0) {
+              this.onState("playing");
+            }
           } else if (st === "failed" || st === "disconnected" || st === "closed") {
             this.video.classList.remove("is-playing");
             this._scheduleReconnect();

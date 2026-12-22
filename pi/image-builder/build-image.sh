@@ -171,7 +171,7 @@ chroot "$MOUNT_DIR" /usr/bin/env \
   apt-get install -y --no-install-recommends \
     python3 python3-venv python3-pip \
     ffmpeg libusb-1.0-0 curl tar ca-certificates \
-    network-manager dnsmasq-base rfkill \
+    network-manager dnsmasq-base iptables iw rfkill \
     chromium cage
 
   # Python virtualenv & app dependencies
