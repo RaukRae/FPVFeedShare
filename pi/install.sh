@@ -67,7 +67,7 @@ cp "$INSTALL_DIR/pi/systemd/fpvfeed-mediamtx.service" /etc/systemd/system/
 cp "$INSTALL_DIR/pi/systemd/fpvfeed-server.service" /etc/systemd/system/
 cp "$INSTALL_DIR/pi/systemd/fpvfeed-hdmi.service" /etc/systemd/system/
 cp "$INSTALL_DIR/pi/systemd/fpvfeed-argon.service" /etc/systemd/system/
-install -m 0755 "$INSTALL_DIR/pi/argon-poweroff.sh" /lib/systemd/system-shutdown/fpvfeed-argon-poweroff
+install -D -m 0755 "$INSTALL_DIR/pi/argon-poweroff.sh" /lib/systemd/system-shutdown/fpvfeed-argon-poweroff
 chmod +x "$INSTALL_DIR/pi/argon_daemon.py" "$INSTALL_DIR/pi/argon-poweroff.sh"
 
 # Update HDMI service user if 'pi' does not exist

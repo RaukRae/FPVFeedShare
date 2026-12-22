@@ -207,7 +207,7 @@ chroot "$MOUNT_DIR" /usr/bin/env \
   cp "$INSTALL_DIR/pi/systemd/fpvfeed-server.service" /etc/systemd/system/
   cp "$INSTALL_DIR/pi/systemd/fpvfeed-hdmi.service" /etc/systemd/system/
   cp "$INSTALL_DIR/pi/systemd/fpvfeed-argon.service" /etc/systemd/system/
-  install -m 0755 "$INSTALL_DIR/pi/argon-poweroff.sh" /lib/systemd/system-shutdown/fpvfeed-argon-poweroff
+  install -D -m 0755 "$INSTALL_DIR/pi/argon-poweroff.sh" /lib/systemd/system-shutdown/fpvfeed-argon-poweroff
   chmod +x "$INSTALL_DIR/pi/argon_daemon.py" "$INSTALL_DIR/pi/argon-poweroff.sh"
 
   sed -i "s/^User=.*/User=${DEFAULT_USER}/" /etc/systemd/system/fpvfeed-hdmi.service
