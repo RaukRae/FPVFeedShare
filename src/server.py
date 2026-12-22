@@ -659,6 +659,26 @@ def create_app(
             headers=headers,
         )
 
+    # ------------------------------------------------------------------ LL-HLS proxy (iPhone native fullscreen)
+
+    @app.get("/hls/{path:path}")
+    async def proxy_hls(path: str, request: Request) -> Response:
+        """Proxy MediaMTX LL-HLS to same origin so iPhone Chrome/Safari can open native fullscreen."""
+        hls_port = int(cfg_mgr.get()["stream"].get("mediamtx_hls_port", 8888))
+        qs = f"?{request.url.query}" if request.url.query else ""
+        target = f"http://127.0.0.1:{hls_port}/live/{path}{qs}"
+        try:
+            async with httpx.AsyncClient(timeout=8.0) as client:
+                resp = await client.get(target)
+        except httpx.RequestError as exc:
+            raise HTTPException(status_code=502, detail=f"MediaMTX HLS unavailable: {exc}") from exc
+        return Response(
+            content=resp.content,
+            status_code=resp.status_code,
+            media_type=resp.headers.get("content-type", "application/octet-stream"),
+            headers={"Cache-Control": "no-cache"},
+        )
+
     return app
 
 

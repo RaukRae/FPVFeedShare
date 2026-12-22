@@ -49,6 +49,14 @@ html, body {
   pointer-events: none;
 }
 
+.stage-body.is-fill-screen #fpv-video {
+  object-fit: cover;
+}
+
+.stage-body.is-fill-screen .status-pill {
+  opacity: 0;
+}
+
 .stage {
   position: relative;
   width: 100vw;

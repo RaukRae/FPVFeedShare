@@ -213,10 +213,47 @@
     player.start();
 
     const fsBtn = document.getElementById("btn-fullscreen");
+    const iosNativeBtn = document.getElementById("btn-ios-native");
     const rootEl = document.documentElement;
+    const isIOS = /iPhone|iPod/i.test(navigator.userAgent);
     const isInFs = () => Boolean(document.fullscreenElement || document.webkitFullscreenElement);
 
+    // Show Apple LL-HLS native fullscreen button only on iPhone (where WebKit blocks
+    // webkitEnterFullscreen() on WebRTC MediaStream srcObject).
+    if (isIOS && !isHdmi && iosNativeBtn) {
+      iosNativeBtn.style.display = "inline-flex";
+      const exitNativeToWebRtc = () => {
+        videoEl.removeEventListener("webkitendfullscreen", exitNativeToWebRtc);
+        videoEl.pause();
+        videoEl.removeAttribute("src");
+        videoEl.load();
+        player.start();
+      };
+      iosNativeBtn.addEventListener("click", () => {
+        player.stop();
+        videoEl.srcObject = null;
+        videoEl.src = `/hls/index.m3u8?t=${Date.now()}`;
+        videoEl.classList.add("is-playing");
+        if (standbyEl) standbyEl.classList.add("is-hidden");
+
+        const enterNative = () => {
+          if (typeof videoEl.webkitEnterFullscreen === "function") {
+            try { videoEl.webkitEnterFullscreen(); } catch (_) {}
+          }
+        };
+        videoEl.addEventListener("loadedmetadata", enterNative, { once: true });
+        videoEl.addEventListener("webkitendfullscreen", exitNativeToWebRtc);
+        videoEl.play().then(enterNative).catch(() => {});
+      });
+    }
+
     const toggleFullscreen = () => {
+      if (isIOS) {
+        const filling = document.body.classList.toggle("is-fill-screen");
+        if (fsBtn) fsBtn.textContent = filling ? "Exit Fill" : "Fullscreen";
+        try { window.scrollTo(0, filling ? 1 : 0); } catch (_) {}
+        return;
+      }
       if (isInFs()) {
         const exit = document.exitFullscreen || document.webkitExitFullscreen;
         if (exit) {
@@ -224,9 +261,8 @@
         }
         return;
       }
-      // Android Chrome, iPadOS, and Desktop: fullscreen the whole page (keeps custom overlay visible).
       const req = rootEl.requestFullscreen || rootEl.webkitRequestFullscreen;
-      if (req && (!videoEl || typeof videoEl.webkitEnterFullscreen !== "function" || document.fullscreenEnabled)) {
+      if (req) {
         try {
           const p = req.call(rootEl);
           if (p && typeof p.catch === "function") {
@@ -239,14 +275,13 @@
           return;
         } catch (_) {}
       }
-      // iPhone Safari: native fullscreen video player fallback.
       if (videoEl && typeof videoEl.webkitEnterFullscreen === "function") {
         try { videoEl.webkitEnterFullscreen(); } catch (_) {}
       }
     };
 
     const syncFsLabel = () => {
-      if (fsBtn) {
+      if (fsBtn && !isIOS) {
         fsBtn.textContent = isInFs() ? "Exit Fullscreen" : "Fullscreen";
       }
     };
