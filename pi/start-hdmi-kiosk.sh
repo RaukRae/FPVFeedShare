@@ -34,6 +34,8 @@ FLAGS=(
   --ignore-gpu-blocklist
   --enable-gpu-rasterization
   --enable-zero-copy
+  --disk-cache-size=1
+  --media-cache-size=1
   --autoplay-policy=no-user-gesture-required
   --check-for-update-interval=31536000
   --app="$URL"

@@ -222,7 +222,10 @@
         showLoginGate("Session expired — please sign in again.");
         return;
       }
-      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+      if (!resp.ok) {
+        const err = await resp.json().catch(() => ({}));
+        throw new Error(err.detail || `HTTP ${resp.status}`);
+      }
       const data = await resp.json();
       populateForm(data.config);
       toast(data.message || "Wi-Fi mode saved");
@@ -268,7 +271,10 @@
         showLoginGate("Session expired — please sign in again.");
         return;
       }
-      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+      if (!resp.ok) {
+        const err = await resp.json().catch(() => ({}));
+        throw new Error(err.detail || `HTTP ${resp.status}`);
+      }
       const data = await resp.json();
       populateForm(data.config);
       toast(message || (data.ingest_restarted ? "Saved — restarting stream" : "Saved live"));
@@ -344,7 +350,10 @@
         showLoginGate("Session expired — please sign in again.");
         return;
       }
-      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+      if (!resp.ok) {
+        const err = await resp.json().catch(() => ({}));
+        throw new Error(err.detail || `HTTP ${resp.status}`);
+      }
       const data = await resp.json();
       populateForm(data.config);
       toast(`${kind === "logo" ? "Logo" : "Frame"} removed`);

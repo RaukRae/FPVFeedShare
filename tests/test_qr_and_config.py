@@ -45,6 +45,21 @@ def test_config_manager_merge_validate_and_persist(tmp_path: Path):
     assert mgr2.get()["overlay"]["pilot_name"] == "SkyAce"
     assert mgr2.get()["stream"]["preset"] == "gathering"
 
+    # Invalid / empty numeric fields never raise 500
+    mgr2.update({
+        "hotspot": {"viewer_port": ""},
+        "input": {"usb_bitrate_mbps": None},
+        "stream": {"gathering_bitrate_kbps": "bad", "gathering_fps": None, "gathering_height": ""},
+        "overlay": {"logo_size_px": "NaN"},
+    })
+    safe_cfg = mgr2.get()
+    assert safe_cfg["hotspot"]["viewer_port"] == 8080
+    assert safe_cfg["input"]["usb_bitrate_mbps"] == 20
+    assert safe_cfg["stream"]["gathering_bitrate_kbps"] == 2200
+    assert safe_cfg["stream"]["gathering_fps"] == 30
+    assert safe_cfg["stream"]["gathering_height"] == 720
+    assert safe_cfg["overlay"]["logo_size_px"] == 96
+
 
 def test_safe_filename_and_rtsp_leases(tmp_path: Path):
     assert is_safe_filename("logo_123.png") is True

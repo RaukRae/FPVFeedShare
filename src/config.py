@@ -108,6 +108,16 @@ def verify_admin_password(password: str, hash_hex: str, salt_hex: str) -> bool:
     return hmac.compare_digest(computed, hash_hex)
 
 
+def _safe_int(value: Any, default: int) -> int:
+    """Safely coerce a numeric value or string to int, returning default on invalid/empty input."""
+    if value is None or isinstance(value, bool):
+        return default
+    try:
+        return int(float(value))
+    except (TypeError, ValueError):
+        return default
+
+
 def validate_and_clamp_config(cfg: dict[str, Any]) -> dict[str, Any]:
     """Validate user-editable fields and normalize unsafe/out-of-range values."""
     out = copy.deepcopy(cfg)
@@ -118,7 +128,7 @@ def validate_and_clamp_config(cfg: dict[str, Any]) -> dict[str, Any]:
     hotspot["ip"] = str(hotspot.get("ip", "10.42.0.1")).strip() or "10.42.0.1"
     if hotspot.get("band") not in VALID_BANDS:
         hotspot["band"] = "2.4ghz"
-    port = int(hotspot.get("viewer_port", 8080))
+    port = _safe_int(hotspot.get("viewer_port", 8080), 8080)
     hotspot["viewer_port"] = max(80, min(65535, port))
 
     network = out.setdefault("network", {})
@@ -132,7 +142,7 @@ def validate_and_clamp_config(cfg: dict[str, Any]) -> dict[str, Any]:
     if inp.get("mode") not in VALID_INPUT_MODES:
         inp["mode"] = "auto"
     inp["rtsp_url"] = str(inp.get("rtsp_url", "")).strip()
-    mbps = int(inp.get("usb_bitrate_mbps", 20))
+    mbps = _safe_int(inp.get("usb_bitrate_mbps", 20), 20)
     if mbps not in VALID_USB_MBPS:
         mbps = min(VALID_USB_MBPS, key=lambda x: abs(x - mbps))
     inp["usb_bitrate_mbps"] = mbps
@@ -142,9 +152,9 @@ def validate_and_clamp_config(cfg: dict[str, Any]) -> dict[str, Any]:
     stream = out.setdefault("stream", {})
     if stream.get("preset") not in VALID_PRESETS:
         stream["preset"] = "friends"
-    stream["gathering_bitrate_kbps"] = max(500, min(12000, int(stream.get("gathering_bitrate_kbps", 2200))))
-    stream["gathering_fps"] = max(15, min(60, int(stream.get("gathering_fps", 30))))
-    stream["gathering_height"] = max(360, min(1080, int(stream.get("gathering_height", 720))))
+    stream["gathering_bitrate_kbps"] = max(500, min(12000, _safe_int(stream.get("gathering_bitrate_kbps", 2200), 2200)))
+    stream["gathering_fps"] = max(15, min(60, _safe_int(stream.get("gathering_fps", 30), 30)))
+    stream["gathering_height"] = max(360, min(1080, _safe_int(stream.get("gathering_height", 720), 720)))
     stream["demo_mode"] = bool(stream.get("demo_mode", False))
 
     hdmi = out.setdefault("hdmi", {})
@@ -161,7 +171,7 @@ def validate_and_clamp_config(cfg: dict[str, Any]) -> dict[str, Any]:
     ov["logo_filename"] = logo_fn if is_safe_filename(logo_fn) else ""
     if ov.get("logo_position") not in VALID_POSITIONS:
         ov["logo_position"] = "top-left"
-    ov["logo_size_px"] = max(32, min(280, int(ov.get("logo_size_px", 96))))
+    ov["logo_size_px"] = max(32, min(280, _safe_int(ov.get("logo_size_px", 96), 96)))
     if ov.get("frame_style") not in VALID_FRAME_STYLES:
         ov["frame_style"] = "corners"
     frame_fn = str(ov.get("frame_filename", "")).strip()

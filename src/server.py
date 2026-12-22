@@ -233,7 +233,11 @@ def create_app(
             raise HTTPException(status_code=400, detail="Invalid JSON body") from exc
         if not isinstance(body, dict):
             raise HTTPException(status_code=400, detail="JSON body must be an object")
-        new_cfg, ingest_changed = cfg_mgr.update(body)
+        try:
+            new_cfg, ingest_changed = cfg_mgr.update(body)
+        except Exception as exc:
+            logger.exception("Failed to save config update")
+            raise HTTPException(status_code=500, detail=f"Failed to save settings: {exc}") from exc
         broadcaster.publish("config", new_cfg)
         if ingest_changed and start_ingest:
             ingest.restart()

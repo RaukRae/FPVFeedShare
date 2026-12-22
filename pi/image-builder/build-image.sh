@@ -172,8 +172,9 @@ chroot "$MOUNT_DIR" /usr/bin/env \
   echo "${DEFAULT_USER} ALL=(ALL) NOPASSWD: ALL" > "/etc/sudoers.d/010_${DEFAULT_USER}-nopasswd"
   chmod 0440 "/etc/sudoers.d/010_${DEFAULT_USER}-nopasswd"
 
-  # Remove first-boot SSH warning banner so scp and ssh work cleanly
+  # Remove first-boot SSH warning banner and ensure host keys exist
   rm -f /etc/ssh/sshd_config.d/rename_user.conf /etc/ssh/sshd_config.d/*userconf*
+  ssh-keygen -A
 
   # Install system packages
   apt-get update
@@ -264,8 +265,8 @@ e2fsck -f -y "$ROOT_PART" || true
 BLOCK_COUNT="$(resize2fs -P "$ROOT_PART" 2>/dev/null | awk -F': ' '/Estimated minimum size/ {print $2}')"
 BLOCK_SIZE="$(tune2fs -l "$ROOT_PART" | awk -F': +' '/^Block size:/ {print $2}')"
 if [[ -n "$BLOCK_COUNT" && -n "$BLOCK_SIZE" ]]; then
-  # Add ~128 MB headroom; Raspberry Pi OS expands to full SD card on first boot.
-  HEADROOM_BLOCKS=$(( (128 * 1024 * 1024) / BLOCK_SIZE ))
+  # Add ~512 MB headroom; Raspberry Pi OS expands to full SD/SSD on first boot.
+  HEADROOM_BLOCKS=$(( (512 * 1024 * 1024) / BLOCK_SIZE ))
   TARGET_BLOCKS=$(( BLOCK_COUNT + HEADROOM_BLOCKS ))
   resize2fs "$ROOT_PART" "$TARGET_BLOCKS"
 
