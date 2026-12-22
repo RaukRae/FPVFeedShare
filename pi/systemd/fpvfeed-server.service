@@ -1,7 +1,7 @@
 [Unit]
 Description=FPVFeedShare Hub (FastAPI + USB/RTSP Ingest)
-After=network-online.target fpvfeed-mediamtx.service
-Wants=network-online.target fpvfeed-mediamtx.service
+After=network-online.target fpvfeed-wifi.service fpvfeed-mediamtx.service
+Wants=network-online.target fpvfeed-wifi.service fpvfeed-mediamtx.service
 
 [Service]
 Type=simple
