@@ -337,9 +337,33 @@ def create_app(
         archive_path = Path(f"/tmp/fpvfeed-upload{suffix}")
         archive_path.write_bytes(data)
 
+        # Copy the script outside /opt/fpvfeedshare/pi so it cannot delete itself mid-run.
+        tmp_script = Path("/tmp/fpvfeed-apply-update.sh")
+        shutil.copy2(apply_script, tmp_script)
+        os.chmod(tmp_script, 0o755)
+
         def _apply_later() -> None:
             time.sleep(0.6)
-            subprocess.run(["sudo", "bash", str(apply_script), str(archive_path)], check=False)
+            systemd_run = shutil.which("systemd-run")
+            if systemd_run:
+                # Run in a separate transient unit so restarting fpvfeed-server won't kill the updater.
+                subprocess.run(
+                    [
+                        systemd_run,
+                        "--no-block",
+                        "--collect",
+                        "--unit=fpvfeed-updater",
+                        "/bin/bash",
+                        str(tmp_script),
+                        str(archive_path),
+                    ],
+                    check=False,
+                )
+            else:
+                subprocess.Popen(
+                    ["/bin/bash", str(tmp_script), str(archive_path)],
+                    start_new_session=True,
+                )
 
         threading.Thread(target=_apply_later, name="fpv-update", daemon=True).start()
         return JSONResponse({

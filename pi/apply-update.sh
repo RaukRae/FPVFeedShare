@@ -11,9 +11,14 @@ if [[ -z "$ARCHIVE" || ! -f "$ARCHIVE" ]]; then
   exit 1
 fi
 
+exec > >(tee /tmp/fpvfeed-last-update.log) 2>&1
+
 TMP_DIR="$(mktemp -d -t fpvfeed-update-XXXXXX)"
 cleanup() {
   rm -rf "$TMP_DIR"
+  case "$ARCHIVE" in
+    /tmp/fpvfeed-upload.*) rm -f "$ARCHIVE" ;;
+  esac
 }
 trap cleanup EXIT
 
