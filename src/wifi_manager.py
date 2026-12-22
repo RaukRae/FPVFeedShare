@@ -112,11 +112,13 @@ def _start_hotspot(cfg: dict[str, Any], iface: str = "wlan0") -> dict[str, Any]:
     ssid = str(hs.get("ssid", "FPV-Live"))
     password = str(hs.get("password", "fpv12345"))
     ip = str(hs.get("ip", "10.42.0.1"))
+    band = str(hs.get("band", "2.4ghz"))
     env = {
         **os.environ,
         "FPV_SSID": ssid,
         "FPV_PASS": password,
         "FPV_IP_CIDR": f"{ip}/24",
+        "FPV_BAND": band,
     }
     subprocess.run(["nmcli", "connection", "down", CLIENT_CON], capture_output=True, check=False)
     res = subprocess.run(

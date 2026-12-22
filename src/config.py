@@ -117,7 +117,7 @@ def validate_and_clamp_config(cfg: dict[str, Any]) -> dict[str, Any]:
     hotspot["password"] = str(hotspot.get("password", "fpv12345"))[:63]
     hotspot["ip"] = str(hotspot.get("ip", "10.42.0.1")).strip() or "10.42.0.1"
     if hotspot.get("band") not in VALID_BANDS:
-        hotspot["band"] = "5ghz"
+        hotspot["band"] = "2.4ghz"
     port = int(hotspot.get("viewer_port", 8080))
     hotspot["viewer_port"] = max(80, min(65535, port))
 

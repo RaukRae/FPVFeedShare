@@ -3,7 +3,7 @@
     "ssid": "FPV-Live",
     "password": "fpv12345",
     "ip": "10.42.0.1",
-    "band": "5ghz",
+    "band": "2.4ghz",
     "viewer_port": 8080
   },
   "network": {

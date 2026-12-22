@@ -88,6 +88,7 @@
     $("hs-ssid").value = hs.ssid || "FPV-Live";
     $("hs-password").value = hs.password || "";
     $("hs-ip").value = hs.ip || "10.42.0.1";
+    $("hs-band").value = hs.band || "2.4ghz";
 
     $("ov-enabled").checked = ov.enabled !== false;
     $("ov-pilot-name").value = ov.pilot_name || "";
@@ -196,6 +197,7 @@
         ssid: $("hs-ssid").value,
         password: $("hs-password").value,
         ip: $("hs-ip").value,
+        band: $("hs-band").value,
       },
       network: {
         mode: selectedNetMode,
@@ -278,6 +280,7 @@
         ssid: $("hs-ssid").value,
         password: $("hs-password").value,
         ip: $("hs-ip").value,
+        band: $("hs-band").value,
       },
       input: {
         rtsp_url: $("rtsp-url").value,

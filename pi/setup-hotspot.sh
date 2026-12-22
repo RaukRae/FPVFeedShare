@@ -8,6 +8,7 @@ IFACE="${1:-wlan0}"
 SSID="${FPV_SSID:-FPV-Live}"
 PASS="${FPV_PASS:-fpv12345}"
 IP_CIDR="${FPV_IP_CIDR:-10.42.0.1/24}"
+BAND="${FPV_BAND:-2.4ghz}"
 REGDOM="${WIFI_REGDOM:-US}"
 
 if ! command -v nmcli >/dev/null 2>&1; then
@@ -53,12 +54,17 @@ create_ap() {
   nmcli connection up "$CON_NAME"
 }
 
-echo "Configuring hotspot '$SSID' on $IFACE ($IP_CIDR)..."
-if create_ap "a" "36"; then
-  echo "Hotspot '$SSID' is UP on 5 GHz (channel 36)."
+echo "Configuring hotspot '$SSID' on $IFACE ($IP_CIDR, requested band: $BAND)..."
+if [[ "$BAND" == "5ghz" ]]; then
+  if create_ap "a" "36"; then
+    echo "Hotspot '$SSID' is UP on 5 GHz (channel 36)."
+  else
+    echo "5 GHz AP unavailable in current regulatory domain; falling back to 2.4 GHz (channel 6)..."
+    nmcli connection delete "$CON_NAME" >/dev/null 2>&1 || true
+    create_ap "bg" "6"
+    echo "Hotspot '$SSID' is UP on 2.4 GHz (channel 6)."
+  fi
 else
-  echo "5 GHz AP unavailable in current regulatory domain; falling back to 2.4 GHz (channel 6)..."
-  nmcli connection delete "$CON_NAME" >/dev/null 2>&1 || true
   create_ap "bg" "6"
   echo "Hotspot '$SSID' is UP on 2.4 GHz (channel 6)."
 fi
