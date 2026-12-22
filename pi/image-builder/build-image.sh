@@ -171,7 +171,7 @@ chroot "$MOUNT_DIR" /usr/bin/env \
   apt-get install -y --no-install-recommends \
     python3 python3-venv python3-pip \
     ffmpeg libusb-1.0-0 curl tar ca-certificates \
-    network-manager dnsmasq-base iptables iw rfkill \
+    network-manager dnsmasq-base dnsmasq hostapd iptables iw rfkill \
     i2c-tools python3-libgpiod gpiod \
     chromium cage
 
@@ -214,6 +214,11 @@ chroot "$MOUNT_DIR" /usr/bin/env \
   mkdir -p /var/lib/systemd/linger
   touch "/var/lib/systemd/linger/${DEFAULT_USER}"
   chown -R "${DEFAULT_USER}:${DEFAULT_USER}" "$INSTALL_DIR"
+
+  # Disable stock hostapd/dnsmasq system services (FPVFeedShare manages them dynamically)
+  systemctl stop hostapd dnsmasq 2>/dev/null || true
+  systemctl disable hostapd dnsmasq 2>/dev/null || true
+  systemctl mask hostapd 2>/dev/null || true
 
   # Ensure Wi-Fi is not soft-blocked and enable all services on boot
   systemctl disable systemd-rfkill.service systemd-rfkill.socket 2>/dev/null || true

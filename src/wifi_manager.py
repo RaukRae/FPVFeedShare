@@ -7,7 +7,10 @@ import logging
 import os
 import re
 import shutil
+import signal
 import subprocess
+import time
+from pathlib import Path
 from typing import Any
 
 from .config import ConfigManager, PROJECT_ROOT, detect_local_ip
@@ -17,6 +20,10 @@ logger = logging.getLogger(__name__)
 HOTSPOT_CON = "fpv-hotspot"
 CLIENT_CON = "fpv-client"
 SETUP_HOTSPOT_SH = PROJECT_ROOT / "pi" / "setup-hotspot.sh"
+HOSTAPD_CONF = "/run/fpvfeed-hostapd.conf"
+HOSTAPD_PID = Path("/run/fpvfeed-hostapd.pid")
+DNSMASQ_CONF = "/run/fpvfeed-dnsmasq.conf"
+DNSMASQ_PID = Path("/run/fpvfeed-dnsmasq.pid")
 
 _SPLIT_UNESCAPED_COLON = re.compile(r"(?<!\\):")
 
@@ -93,15 +100,48 @@ def _get_connected_ssid(iface: str = "wlan0") -> str:
     return ""
 
 
+def _is_hostapd_running() -> bool:
+    if not HOSTAPD_PID.exists():
+        return False
+    try:
+        pid = int(HOSTAPD_PID.read_text(encoding="utf-8").strip())
+        os.kill(pid, 0)
+        return True
+    except Exception:
+        return False
+
+
+def _stop_hotspot_daemons(iface: str = "wlan0") -> None:
+    for pid_path in (HOSTAPD_PID, DNSMASQ_PID):
+        if pid_path.exists():
+            try:
+                pid = int(pid_path.read_text(encoding="utf-8").strip())
+                os.kill(pid, signal.SIGTERM)
+            except Exception:
+                pass
+            try:
+                pid_path.unlink()
+            except OSError:
+                pass
+    subprocess.run(["pkill", "-f", HOSTAPD_CONF], capture_output=True, check=False)
+    subprocess.run(["pkill", "-f", DNSMASQ_CONF], capture_output=True, check=False)
+    subprocess.run(["ip", "addr", "flush", "dev", iface], capture_output=True, check=False)
+
+
 def get_wifi_status(cfg: dict[str, Any], iface: str = "wlan0") -> dict[str, Any]:
     """Return current Wi-Fi status for the Admin UI."""
     net = cfg.get("network", {})
+    hs = cfg.get("hotspot", {})
+    connected = _get_connected_ssid(iface)
+    if not connected and _is_hostapd_running():
+        connected = f"{hs.get('ssid', 'FPV-Live')} (Hotspot)"
     return {
         "nmcli_available": is_nmcli_available(),
         "configured_mode": net.get("mode", "hotspot"),
         "client_ssid": net.get("client_ssid", ""),
         "fallback_to_hotspot": bool(net.get("fallback_to_hotspot", True)),
-        "connected_ssid": _get_connected_ssid(iface),
+        "connected_ssid": connected,
+        "hostapd_running": _is_hostapd_running(),
         "ip": detect_local_ip(),
         "iface": iface,
     }
@@ -179,8 +219,27 @@ def apply_network_mode(cfg: dict[str, Any], iface: str = "wlan0") -> dict[str, A
             "message": "Client Wi-Fi SSID is empty.",
         }
 
-    # Bring down hotspot and recreate client profile cleanly.
+    # Stop hostapd/dnsmasq and hand wlan0 back to NetworkManager cleanly.
+    _stop_hotspot_daemons(iface)
     subprocess.run(["nmcli", "connection", "down", HOTSPOT_CON], capture_output=True, check=False)
+    subprocess.run(["nmcli", "dev", "set", iface, "managed", "yes"], capture_output=True, check=False)
+    for _ in range(10):
+        res = subprocess.run(
+            ["nmcli", "-t", "-f", "DEVICE,STATE", "dev"],
+            capture_output=True,
+            text=True,
+            timeout=3,
+            check=False,
+        )
+        state = ""
+        for line in res.stdout.splitlines():
+            parts = line.strip().split(":", 1)
+            if len(parts) == 2 and parts[0] == iface:
+                state = parts[1]
+                break
+        if state and state not in {"unmanaged", "unavailable"}:
+            break
+        time.sleep(0.5)
     subprocess.run(["nmcli", "connection", "delete", CLIENT_CON], capture_output=True, check=False)
 
     add_cmd = [

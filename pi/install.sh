@@ -17,7 +17,7 @@ apt-get update
 apt-get install -y \
   python3 python3-venv python3-pip \
   ffmpeg libusb-1.0-0 curl tar \
-  network-manager dnsmasq-base iptables iw rfkill \
+  network-manager dnsmasq-base dnsmasq hostapd iptables iw rfkill \
   i2c-tools python3-libgpiod gpiod \
   chromium cage
 
@@ -48,6 +48,11 @@ echo "==> Installing DJI/HaloOS udev rule..."
 cp "$INSTALL_DIR/pi/udev/99-dji-halo.rules" /etc/udev/rules.d/99-dji-halo.rules
 udevadm control --reload-rules
 udevadm trigger
+
+echo "==> Disabling stock hostapd/dnsmasq services (managed by FPVFeedShare)..."
+systemctl stop hostapd dnsmasq 2>/dev/null || true
+systemctl disable hostapd dnsmasq 2>/dev/null || true
+systemctl mask hostapd 2>/dev/null || true
 
 echo "==> Configuring Wi-Fi hotspot..."
 bash "$INSTALL_DIR/pi/setup-hotspot.sh"
