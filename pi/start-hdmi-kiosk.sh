@@ -37,6 +37,10 @@ FLAGS=(
   --app="$URL"
 )
 
+if [[ "$(id -u)" -eq 0 ]]; then
+  FLAGS+=(--no-sandbox)
+fi
+
 if [[ -n "${WAYLAND_DISPLAY:-}" ]]; then
   exec "$CHROME" --ozone-platform=wayland "${FLAGS[@]}"
 elif command -v cage >/dev/null 2>&1 && [[ -z "${DISPLAY:-}" ]]; then

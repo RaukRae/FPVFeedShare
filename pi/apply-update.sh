@@ -65,9 +65,16 @@ done
 
 chmod +x "$INSTALL_DIR"/pi/*.sh "$INSTALL_DIR/pi/argon_daemon.py" 2>/dev/null || true
 
-# Preserve file ownership matching existing install directory (default: pi)
-OWNER="$(stat -c '%U:%G' "$INSTALL_DIR/data" 2>/dev/null || echo 'pi:pi')"
-chown -R "$OWNER" "$INSTALL_DIR/src" "$INSTALL_DIR/web" "$INSTALL_DIR/pi" "$INSTALL_DIR/requirements.txt" "$INSTALL_DIR/config.default.json" "$INSTALL_DIR/README.md" 2>/dev/null || true
+# Choose a non-root user for the HDMI kiosk (prefer 'pi', never 'root')
+RUN_USER="pi"
+if ! id "$RUN_USER" >/dev/null 2>&1; then
+  RUN_USER="$(awk -F: '$3>=1000 && $3<60000 {print $1; exit}' /etc/passwd || true)"
+  [[ -n "$RUN_USER" ]] || RUN_USER="pi"
+fi
+OWNER="${RUN_USER}:${RUN_USER}"
+if id "$RUN_USER" >/dev/null 2>&1; then
+  chown -R "$OWNER" "$INSTALL_DIR/src" "$INSTALL_DIR/web" "$INSTALL_DIR/pi" "$INSTALL_DIR/requirements.txt" "$INSTALL_DIR/config.default.json" "$INSTALL_DIR/README.md" 2>/dev/null || true
+fi
 
 # Refresh systemd units and Argon shutdown hook if present
 for unit in fpvfeed-wifi.service fpvfeed-mediamtx.service fpvfeed-server.service fpvfeed-hdmi.service fpvfeed-argon.service; do
@@ -75,8 +82,7 @@ for unit in fpvfeed-wifi.service fpvfeed-mediamtx.service fpvfeed-server.service
     cp "$INSTALL_DIR/pi/systemd/$unit" "/etc/systemd/system/$unit"
   fi
 done
-RUN_USER="${OWNER%%:*}"
-if [[ -n "$RUN_USER" ]] && id "$RUN_USER" >/dev/null 2>&1; then
+if id "$RUN_USER" >/dev/null 2>&1; then
   sed -i "s/^User=.*/User=${RUN_USER}/" /etc/systemd/system/fpvfeed-hdmi.service 2>/dev/null || true
 fi
 if [[ -f "$INSTALL_DIR/pi/argon-poweroff.sh" ]]; then
