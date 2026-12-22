@@ -213,14 +213,57 @@
     player.start();
 
     const fsBtn = document.getElementById("btn-fullscreen");
-    if (fsBtn) {
-      fsBtn.addEventListener("click", () => {
-        if (!document.fullscreenElement) {
-          document.documentElement.requestFullscreen?.().catch(() => {});
-        } else {
-          document.exitFullscreen?.().catch(() => {});
+    const rootEl = document.documentElement;
+    const isInFs = () => Boolean(document.fullscreenElement || document.webkitFullscreenElement);
+
+    const toggleFullscreen = () => {
+      if (isInFs()) {
+        const exit = document.exitFullscreen || document.webkitExitFullscreen;
+        if (exit) {
+          Promise.resolve(exit.call(document)).catch(() => {});
         }
-      });
+        return;
+      }
+      // Android Chrome, iPadOS, and Desktop: fullscreen the whole page (keeps custom overlay visible).
+      const req = rootEl.requestFullscreen || rootEl.webkitRequestFullscreen;
+      if (req && (!videoEl || typeof videoEl.webkitEnterFullscreen !== "function" || document.fullscreenEnabled)) {
+        try {
+          const p = req.call(rootEl);
+          if (p && typeof p.catch === "function") {
+            p.catch(() => {
+              if (videoEl && typeof videoEl.webkitEnterFullscreen === "function") {
+                try { videoEl.webkitEnterFullscreen(); } catch (_) {}
+              }
+            });
+          }
+          return;
+        } catch (_) {}
+      }
+      // iPhone Safari: native fullscreen video player fallback.
+      if (videoEl && typeof videoEl.webkitEnterFullscreen === "function") {
+        try { videoEl.webkitEnterFullscreen(); } catch (_) {}
+      }
+    };
+
+    const syncFsLabel = () => {
+      if (fsBtn) {
+        fsBtn.textContent = isInFs() ? "Exit Fullscreen" : "Fullscreen";
+      }
+    };
+    document.addEventListener("fullscreenchange", syncFsLabel);
+    document.addEventListener("webkitfullscreenchange", syncFsLabel);
+
+    if (fsBtn) {
+      fsBtn.addEventListener("click", toggleFullscreen);
+    }
+    if (!isHdmi) {
+      const stage = document.querySelector(".stage");
+      if (stage) {
+        stage.addEventListener("dblclick", (e) => {
+          if (e.target.closest(".viewer-controls")) return;
+          toggleFullscreen();
+        });
+      }
     }
 
     const es = new EventSource("/api/events");
