@@ -175,7 +175,7 @@ class IngestManager:
         bitrate_k = int(stream_cfg["gathering_bitrate_kbps"])
         encoder = self._get_encoder()
 
-        args: list[str] = ["-vf", f"scale=-2:{height}", "-r", str(fps)]
+        args: list[str] = ["-sws_flags", "fast_bilinear", "-vf", f"scale=-2:{height}", "-r", str(fps)]
         if encoder == "h264_v4l2m2m":
             args += [
                 "-c:v", "h264_v4l2m2m",
@@ -219,8 +219,9 @@ class IngestManager:
             ]
         elif source_kind == "rtsp":
             cmd += [
-                "-fflags", "nobuffer",
+                "-fflags", "+genpts+nobuffer+discardcorrupt",
                 "-flags", "low_delay",
+                "-max_delay", "200000",
                 "-probesize", "500000",
                 "-analyzeduration", "1000000",
                 "-rtsp_transport", "tcp",

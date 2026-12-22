@@ -61,6 +61,9 @@
         pc.addTransceiver("video", { direction: "recvonly" });
 
         pc.ontrack = (evt) => {
+          if (evt.receiver && "playoutDelayHint" in evt.receiver) {
+            try { evt.receiver.playoutDelayHint = 0.06; } catch (_) {}
+          }
           const stream = evt.streams && evt.streams[0] ? evt.streams[0] : new MediaStream([evt.track]);
           if (this.video.srcObject !== stream) {
             this.video.srcObject = stream;

@@ -29,7 +29,11 @@ FLAGS=(
   --password-store=basic
   --disable-infobars
   --disable-session-crashed-bubble
-  --disable-features=Translate
+  --disable-features=Translate,MediaRouter
+  --enable-features=AcceleratedVideoDecodeLinuxGL,AcceleratedVideoDecodeLinuxZeroCopyGL
+  --ignore-gpu-blocklist
+  --enable-gpu-rasterization
+  --enable-zero-copy
   --autoplay-policy=no-user-gesture-required
   --check-for-update-interval=31536000
   --app="$URL"

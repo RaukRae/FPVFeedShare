@@ -4,6 +4,8 @@
 logLevel: info
 logDestinations: [stdout]
 
+writeQueueSize: 1024
+
 api: yes
 apiAddress: 127.0.0.1:9997
 
