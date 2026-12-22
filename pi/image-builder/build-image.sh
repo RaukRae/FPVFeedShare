@@ -172,7 +172,7 @@ chroot "$MOUNT_DIR" /usr/bin/env \
     python3 python3-venv python3-pip \
     ffmpeg libusb-1.0-0 curl tar ca-certificates \
     network-manager dnsmasq-base iptables iw rfkill \
-    i2c-tools python3-gpiod \
+    i2c-tools python3-libgpiod gpiod \
     chromium cage
 
   # Python virtualenv & app dependencies

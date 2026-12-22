@@ -18,7 +18,7 @@ apt-get install -y \
   python3 python3-venv python3-pip \
   ffmpeg libusb-1.0-0 curl tar \
   network-manager dnsmasq-base iptables iw rfkill \
-  i2c-tools python3-gpiod \
+  i2c-tools python3-libgpiod gpiod \
   chromium cage
 
 echo "==> Syncing FPVFeedShare to $INSTALL_DIR..."
