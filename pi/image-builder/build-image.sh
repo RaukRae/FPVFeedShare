@@ -172,6 +172,7 @@ chroot "$MOUNT_DIR" /usr/bin/env \
     python3 python3-venv python3-pip \
     ffmpeg libusb-1.0-0 curl tar ca-certificates \
     network-manager dnsmasq-base iptables iw rfkill \
+    i2c-tools python3-gpiod \
     chromium cage
 
   # Python virtualenv & app dependencies
@@ -191,11 +192,23 @@ chroot "$MOUNT_DIR" /usr/bin/env \
   # DJI / HaloOS USB udev rule
   cp "$INSTALL_DIR/pi/udev/99-dji-halo.rules" /etc/udev/rules.d/99-dji-halo.rules
 
+  # Enable I2C & UART for Argon ONE M.2 power button, fan control, and clean power-cut
+  echo "i2c-dev" > /etc/modules-load.d/fpvfeed-i2c.conf
+  CFG_TXT="/boot/firmware/config.txt"
+  [[ -f "$CFG_TXT" ]] || CFG_TXT="/boot/config.txt"
+  if [[ -f "$CFG_TXT" ]]; then
+    grep -q "^dtparam=i2c_arm=on" "$CFG_TXT" || echo "dtparam=i2c_arm=on" >> "$CFG_TXT"
+    grep -q "^enable_uart=1" "$CFG_TXT" || echo "enable_uart=1" >> "$CFG_TXT"
+  fi
+
   # Systemd services
   cp "$INSTALL_DIR/pi/systemd/fpvfeed-wifi.service" /etc/systemd/system/
   cp "$INSTALL_DIR/pi/systemd/fpvfeed-mediamtx.service" /etc/systemd/system/
   cp "$INSTALL_DIR/pi/systemd/fpvfeed-server.service" /etc/systemd/system/
   cp "$INSTALL_DIR/pi/systemd/fpvfeed-hdmi.service" /etc/systemd/system/
+  cp "$INSTALL_DIR/pi/systemd/fpvfeed-argon.service" /etc/systemd/system/
+  install -m 0755 "$INSTALL_DIR/pi/argon-poweroff.sh" /lib/systemd/system-shutdown/fpvfeed-argon-poweroff
+  chmod +x "$INSTALL_DIR/pi/argon_daemon.py" "$INSTALL_DIR/pi/argon-poweroff.sh"
 
   sed -i "s/^User=.*/User=${DEFAULT_USER}/" /etc/systemd/system/fpvfeed-hdmi.service
   mkdir -p /var/lib/systemd/linger
@@ -205,7 +218,7 @@ chroot "$MOUNT_DIR" /usr/bin/env \
   # Ensure Wi-Fi is not soft-blocked and enable all services on boot
   systemctl disable systemd-rfkill.service systemd-rfkill.socket 2>/dev/null || true
   systemctl enable NetworkManager.service ssh.service \
-    fpvfeed-wifi.service fpvfeed-mediamtx.service fpvfeed-server.service fpvfeed-hdmi.service
+    fpvfeed-wifi.service fpvfeed-mediamtx.service fpvfeed-server.service fpvfeed-hdmi.service fpvfeed-argon.service
 
   # Skip first-boot user wizard since pi user is already configured
   systemctl disable userconfig.service 2>/dev/null || true

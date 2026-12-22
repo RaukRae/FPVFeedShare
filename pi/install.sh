@@ -18,6 +18,7 @@ apt-get install -y \
   python3 python3-venv python3-pip \
   ffmpeg libusb-1.0-0 curl tar \
   network-manager dnsmasq-base iptables iw rfkill \
+  i2c-tools python3-gpiod \
   chromium cage
 
 echo "==> Syncing FPVFeedShare to $INSTALL_DIR..."
@@ -51,11 +52,23 @@ udevadm trigger
 echo "==> Configuring Wi-Fi hotspot..."
 bash "$INSTALL_DIR/pi/setup-hotspot.sh"
 
+echo "==> Enabling I2C & UART for Argon ONE power button/fan..."
+echo "i2c-dev" > /etc/modules-load.d/fpvfeed-i2c.conf
+CFG_TXT="/boot/firmware/config.txt"
+[[ -f "$CFG_TXT" ]] || CFG_TXT="/boot/config.txt"
+if [[ -f "$CFG_TXT" ]]; then
+  grep -q "^dtparam=i2c_arm=on" "$CFG_TXT" || echo "dtparam=i2c_arm=on" >> "$CFG_TXT"
+  grep -q "^enable_uart=1" "$CFG_TXT" || echo "enable_uart=1" >> "$CFG_TXT"
+fi
+
 echo "==> Installing and enabling systemd services..."
 cp "$INSTALL_DIR/pi/systemd/fpvfeed-wifi.service" /etc/systemd/system/
 cp "$INSTALL_DIR/pi/systemd/fpvfeed-mediamtx.service" /etc/systemd/system/
 cp "$INSTALL_DIR/pi/systemd/fpvfeed-server.service" /etc/systemd/system/
 cp "$INSTALL_DIR/pi/systemd/fpvfeed-hdmi.service" /etc/systemd/system/
+cp "$INSTALL_DIR/pi/systemd/fpvfeed-argon.service" /etc/systemd/system/
+install -m 0755 "$INSTALL_DIR/pi/argon-poweroff.sh" /lib/systemd/system-shutdown/fpvfeed-argon-poweroff
+chmod +x "$INSTALL_DIR/pi/argon_daemon.py" "$INSTALL_DIR/pi/argon-poweroff.sh"
 
 # Update HDMI service user if 'pi' does not exist
 RUN_USER="${SUDO_USER:-pi}"
@@ -67,7 +80,7 @@ if id "$RUN_USER" >/dev/null 2>&1; then
 fi
 
 systemctl daemon-reload
-systemctl enable fpvfeed-wifi.service fpvfeed-mediamtx.service fpvfeed-server.service fpvfeed-hdmi.service
+systemctl enable fpvfeed-wifi.service fpvfeed-mediamtx.service fpvfeed-server.service fpvfeed-hdmi.service fpvfeed-argon.service
 systemctl restart fpvfeed-mediamtx.service fpvfeed-server.service
 
 echo ""

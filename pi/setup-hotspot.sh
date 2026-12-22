@@ -43,10 +43,12 @@ create_ap() {
     802-11-wireless.mode ap \
     802-11-wireless.band "$band" \
     802-11-wireless.channel "$channel" \
+    802-11-wireless.powersave 2 \
     wifi-sec.key-mgmt wpa-psk \
     wifi-sec.proto rsn \
     wifi-sec.pairwise ccmp \
     wifi-sec.group ccmp \
+    wifi-sec.pmf 1 \
     wifi-sec.psk "$PASS" \
     ipv4.method shared \
     ipv4.addresses "$IP_CIDR" \

@@ -183,3 +183,18 @@ def test_network_endpoints_and_auth(tmp_path: Path):
     assert stranger.get("/api/network/status").status_code == 401
     assert stranger.get("/api/network/scan").status_code == 401
     assert stranger.post("/api/network/apply", json={"network": {"mode": "hotspot"}}).status_code == 401
+
+
+def test_system_power_endpoint_and_auth(tmp_path: Path):
+    app = create_app(data_dir=tmp_path, start_ingest=False)
+    owner = TestClient(app)
+    stranger = TestClient(app)
+
+    assert owner.post("/api/system/power", json={"action": "explode"}).status_code == 400
+    r_sd = owner.post("/api/system/power", json={"action": "shutdown"})
+    assert r_sd.status_code == 200
+    assert r_sd.json()["ok"] is True
+    assert r_sd.json()["applied_live"] is False
+
+    assert owner.post("/api/admin/password", json={"new_password": "lock"}).status_code == 200
+    assert stranger.post("/api/system/power", json={"action": "shutdown"}).status_code == 401

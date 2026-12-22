@@ -431,6 +431,29 @@
     $("btn-pw-save").addEventListener("click", () => doSetPassword(false));
     $("btn-pw-remove").addEventListener("click", () => doSetPassword(true));
 
+    async function doSystemPower(action) {
+      const label = action === "shutdown" ? "shut down" : "reboot";
+      if (!window.confirm(`Are you sure you want to ${label} the Raspberry Pi 4B?`)) return;
+      try {
+        const resp = await fetch("/api/system/power", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ action }),
+        });
+        if (resp.status === 401) {
+          showLoginGate("Session expired — please sign in again.");
+          return;
+        }
+        const data = await resp.json().catch(() => ({}));
+        if (!resp.ok) throw new Error(data.detail || `HTTP ${resp.status}`);
+        toast(data.message || `Pi ${label} requested`);
+      } catch (err) {
+        toast(`Power command failed: ${err.message}`);
+      }
+    }
+    $("btn-sys-reboot").addEventListener("click", () => doSystemPower("reboot"));
+    $("btn-sys-shutdown").addEventListener("click", () => doSystemPower("shutdown"));
+
     document.querySelectorAll("#network-mode-buttons .seg-btn").forEach((btn) => {
       btn.addEventListener("click", () => setNetworkModeUi(btn.dataset.netmode));
     });

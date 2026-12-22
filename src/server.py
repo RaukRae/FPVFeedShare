@@ -8,6 +8,8 @@ import json
 import logging
 import os
 import secrets
+import shutil
+import subprocess
 import threading
 import time
 from contextlib import asynccontextmanager
@@ -242,6 +244,39 @@ def create_app(
         if start_ingest:
             ingest.restart()
         return JSONResponse({"ok": True})
+
+    @app.post("/api/system/power")
+    async def system_power(request: Request) -> JSONResponse:
+        require_admin(request)
+        try:
+            body = await request.json()
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail="Invalid JSON body") from exc
+        action = str(body.get("action", "")).strip().lower() if isinstance(body, dict) else ""
+        if action not in {"shutdown", "reboot"}:
+            raise HTTPException(status_code=400, detail="action must be 'shutdown' or 'reboot'")
+
+        is_linux = os.name == "posix" and Path("/sys").exists()
+        systemctl = shutil.which("systemctl") if is_linux else None
+        if not systemctl:
+            return JSONResponse({
+                "ok": True,
+                "applied_live": False,
+                "message": "Power control runs on the Raspberry Pi 4B.",
+            })
+
+        cmd = [systemctl, "poweroff" if action == "shutdown" else "reboot"]
+
+        def _exec_later() -> None:
+            time.sleep(0.6)
+            subprocess.run(cmd, check=False)
+
+        threading.Thread(target=_exec_later, name="fpv-power", daemon=True).start()
+        return JSONResponse({
+            "ok": True,
+            "applied_live": True,
+            "message": "Shutting down Raspberry Pi safely…" if action == "shutdown" else "Rebooting Raspberry Pi…",
+        })
 
     # ------------------------------------------------------------------ SSE live updates
 
