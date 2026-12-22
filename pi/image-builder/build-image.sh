@@ -159,12 +159,21 @@ chroot "$MOUNT_DIR" /usr/bin/env \
     echo "127.0.1.1 $DEFAULT_HOSTNAME" >> /etc/hosts
   fi
 
-  # Create or update default user
+  # Create or unlock default user (Pi OS Lite pre-creates pi with /usr/sbin/nologin)
   if ! id "$DEFAULT_USER" >/dev/null 2>&1; then
     useradd -m -s /bin/bash "$DEFAULT_USER"
   fi
+  usermod -s /bin/bash "$DEFAULT_USER"
+  passwd -u "$DEFAULT_USER" 2>/dev/null || true
   echo "${DEFAULT_USER}:${DEFAULT_PASS}" | chpasswd
+  mkdir -p "/home/${DEFAULT_USER}"
+  chown "${DEFAULT_USER}:${DEFAULT_USER}" "/home/${DEFAULT_USER}"
   usermod -aG sudo,video,render,plugdev,input,netdev "$DEFAULT_USER" 2>/dev/null || true
+  echo "${DEFAULT_USER} ALL=(ALL) NOPASSWD: ALL" > "/etc/sudoers.d/010_${DEFAULT_USER}-nopasswd"
+  chmod 0440 "/etc/sudoers.d/010_${DEFAULT_USER}-nopasswd"
+
+  # Remove first-boot SSH warning banner so scp and ssh work cleanly
+  rm -f /etc/ssh/sshd_config.d/rename_user.conf /etc/ssh/sshd_config.d/*userconf*
 
   # Install system packages
   apt-get update
@@ -177,7 +186,7 @@ chroot "$MOUNT_DIR" /usr/bin/env \
 
   # Python virtualenv & app dependencies
   INSTALL_DIR="/opt/fpvfeedshare"
-  chmod +x "$INSTALL_DIR/pi/setup-hotspot.sh" "$INSTALL_DIR/pi/start-hdmi-kiosk.sh"
+  chmod +x "$INSTALL_DIR/pi/setup-hotspot.sh" "$INSTALL_DIR/pi/start-hdmi-kiosk.sh" "$INSTALL_DIR/pi/apply-update.sh"
   python3 -m venv "$INSTALL_DIR/.venv"
   "$INSTALL_DIR/.venv/bin/pip" install --no-cache-dir --upgrade pip
   "$INSTALL_DIR/.venv/bin/pip" install --no-cache-dir -r "$INSTALL_DIR/requirements.txt"

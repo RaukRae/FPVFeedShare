@@ -24,7 +24,7 @@ apt-get install -y \
 echo "==> Syncing FPVFeedShare to $INSTALL_DIR..."
 mkdir -p "$INSTALL_DIR"
 cp -a "$REPO_DIR/." "$INSTALL_DIR/"
-chmod +x "$INSTALL_DIR/pi/setup-hotspot.sh" "$INSTALL_DIR/pi/start-hdmi-kiosk.sh"
+chmod +x "$INSTALL_DIR/pi/setup-hotspot.sh" "$INSTALL_DIR/pi/start-hdmi-kiosk.sh" "$INSTALL_DIR/pi/apply-update.sh"
 
 echo "==> Creating Python virtual environment..."
 python3 -m venv "$INSTALL_DIR/.venv"

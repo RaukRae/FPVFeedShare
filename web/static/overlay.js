@@ -185,6 +185,23 @@
     const videoEl = document.getElementById("fpv-video");
     const standbyEl = document.getElementById("standby");
 
+    if (isHdmi) {
+      document.body.classList.add("is-hdmi");
+    } else {
+      let idleTimer = null;
+      const wake = () => {
+        document.body.classList.remove("is-idle");
+        if (idleTimer) clearTimeout(idleTimer);
+        idleTimer = setTimeout(() => {
+          document.body.classList.add("is-idle");
+        }, 2500);
+      };
+      ["mousemove", "mousedown", "touchstart", "keydown"].forEach((ev) => {
+        document.addEventListener(ev, wake, { passive: true });
+      });
+      wake();
+    }
+
     const player = new global.WhepPlayer(videoEl, {
       endpoint: "/api/whep",
       onState(st) {

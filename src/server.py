@@ -4,14 +4,17 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import io
 import json
 import logging
 import os
 import secrets
 import shutil
 import subprocess
+import tarfile
 import threading
 import time
+import zipfile
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any, AsyncIterator
@@ -22,6 +25,7 @@ from fastapi import FastAPI, File, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
+from . import APP_VERSION
 from .config import ConfigManager, PROJECT_ROOT, is_safe_filename
 from .ingest_manager import IngestManager
 from .qr_gen import generate_qr_png_bytes, generate_qr_svg, viewer_url, wifi_qr_payload
@@ -37,6 +41,7 @@ ALLOWED_LOGO_EXT = {".png", ".svg", ".webp", ".jpg", ".jpeg"}
 ALLOWED_FRAME_EXT = {".png", ".webp"}
 MAX_LOGO_BYTES = 5 * 1024 * 1024
 MAX_FRAME_BYTES = 10 * 1024 * 1024
+MAX_UPDATE_BYTES = 25 * 1024 * 1024
 ADMIN_COOKIE = "fpv_admin_session"
 
 
@@ -106,7 +111,7 @@ def create_app(
         if start_ingest:
             ingest.stop()
 
-    app = FastAPI(title="FPVFeedShare", version="1.0.0", lifespan=lifespan)
+    app = FastAPI(title="FPVFeedShare", version=APP_VERSION, lifespan=lifespan)
     app.state.config_manager = cfg_mgr
     app.state.ingest = ingest
     app.state.broadcaster = broadcaster
@@ -234,9 +239,14 @@ def create_app(
             ingest.restart()
         return JSONResponse({"config": new_cfg, "ingest_restarted": bool(ingest_changed and start_ingest)})
 
+    def _status_payload() -> dict[str, Any]:
+        st = ingest.get_status()
+        st["version"] = APP_VERSION
+        return st
+
     @app.get("/api/status")
     async def get_status() -> JSONResponse:
-        return JSONResponse(ingest.get_status())
+        return JSONResponse(_status_payload())
 
     @app.post("/api/restart")
     async def restart_ingest(request: Request) -> JSONResponse:
@@ -278,6 +288,62 @@ def create_app(
             "message": "Shutting down Raspberry Pi safely…" if action == "shutdown" else "Rebooting Raspberry Pi…",
         })
 
+    @app.post("/api/system/update/upload")
+    async def system_update_upload(request: Request, file: UploadFile = File(...)) -> JSONResponse:
+        require_admin(request)
+        raw_name = (file.filename or "update.zip").lower()
+        if raw_name.endswith(".tar.gz") or raw_name.endswith(".tgz"):
+            suffix = ".tar.gz"
+        elif raw_name.endswith(".zip"):
+            suffix = ".zip"
+        else:
+            raise HTTPException(status_code=400, detail="Upload a .zip or .tar.gz archive")
+
+        data = await file.read(MAX_UPDATE_BYTES + 1)
+        if not data:
+            raise HTTPException(status_code=400, detail="Uploaded archive is empty")
+        if len(data) > MAX_UPDATE_BYTES:
+            raise HTTPException(status_code=413, detail="Archive exceeds 25 MB limit")
+
+        # Validate that the archive actually contains src/server.py
+        has_server_py = False
+        try:
+            if suffix == ".zip":
+                with zipfile.ZipFile(io.BytesIO(data), "r") as zf:
+                    names = [n.replace("\\", "/") for n in zf.namelist()]
+                    has_server_py = any(n == "src/server.py" or n.endswith("/src/server.py") for n in names)
+            else:
+                with tarfile.open(fileobj=io.BytesIO(data), mode="r:gz") as tf:
+                    names = [m.name.lstrip("./") for m in tf.getmembers()]
+                    has_server_py = any(n == "src/server.py" or n.endswith("/src/server.py") for n in names)
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=f"Invalid archive: {exc}") from exc
+
+        if not has_server_py:
+            raise HTTPException(status_code=400, detail="Archive does not look like FPVFeedShare (missing src/server.py)")
+
+        apply_script = Path("/opt/fpvfeedshare/pi/apply-update.sh")
+        if not (os.name == "posix" and apply_script.exists()):
+            return JSONResponse({
+                "ok": True,
+                "applied_live": False,
+                "message": "Update archive validated. Live updates run on the Raspberry Pi 4B.",
+            })
+
+        archive_path = Path(f"/tmp/fpvfeed-upload{suffix}")
+        archive_path.write_bytes(data)
+
+        def _apply_later() -> None:
+            time.sleep(0.6)
+            subprocess.run(["sudo", "bash", str(apply_script), str(archive_path)], check=False)
+
+        threading.Thread(target=_apply_later, name="fpv-update", daemon=True).start()
+        return JSONResponse({
+            "ok": True,
+            "applied_live": True,
+            "message": "Update uploaded! Applying and restarting services (~10 seconds)…",
+        })
+
     # ------------------------------------------------------------------ SSE live updates
 
     @app.get("/api/events")
@@ -296,7 +362,7 @@ def create_app(
                     pub.get("network", {}).get("active_wifi_password"),
                 )
                 yield f"event: config\ndata: {json.dumps(pub)}\n\n"
-                yield f"event: status\ndata: {json.dumps(ingest.get_status())}\n\n"
+                yield f"event: status\ndata: {json.dumps(_status_payload())}\n\n"
                 while True:
                     if await request.is_disconnected():
                         break
@@ -310,6 +376,8 @@ def create_app(
                                 payload.get("network", {}).get("active_wifi_ssid"),
                                 payload.get("network", {}).get("active_wifi_password"),
                             )
+                        if evt == "status":
+                            payload = {**payload, "version": APP_VERSION}
                         yield f"event: {evt}\ndata: {json.dumps(payload)}\n\n"
                     except asyncio.TimeoutError:
                         pub = cfg_mgr.get_public()
@@ -323,7 +391,7 @@ def create_app(
                         if qr_sig != last_qr_sig:
                             last_qr_sig = qr_sig
                             yield f"event: config\ndata: {json.dumps(pub)}\n\n"
-                        yield f"event: status\ndata: {json.dumps(ingest.get_status())}\n\n"
+                        yield f"event: status\ndata: {json.dumps(_status_payload())}\n\n"
             finally:
                 broadcaster.unsubscribe(q)
 

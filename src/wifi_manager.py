@@ -60,24 +60,92 @@ def parse_nmcli_scan_output(stdout: str) -> list[dict[str, Any]]:
     return sorted(best.values(), key=lambda item: item["signal"], reverse=True)
 
 
+def _dbm_to_percent(dbm: float) -> int:
+    # Linear map -90 dBm -> 0%, -30 dBm -> 100%
+    return max(0, min(100, int(round((dbm + 90.0) * (100.0 / 60.0)))))
+
+
+def parse_iw_scan_output(stdout: str) -> list[dict[str, Any]]:
+    """Parse `iw dev <iface> scan [ap-force]` output into unique networks sorted by signal."""
+    best: dict[str, dict[str, Any]] = {}
+    cur_ssid = ""
+    cur_sig = 0
+    cur_rsn = False
+    cur_wpa = False
+    cur_privacy = False
+
+    def _flush() -> None:
+        if not cur_ssid:
+            return
+        if cur_rsn and cur_wpa:
+            sec = "WPA/WPA2"
+        elif cur_rsn:
+            sec = "WPA2"
+        elif cur_wpa:
+            sec = "WPA"
+        elif cur_privacy:
+            sec = "WEP"
+        else:
+            sec = "Open"
+        if cur_ssid not in best or cur_sig > best[cur_ssid]["signal"]:
+            best[cur_ssid] = {"ssid": cur_ssid, "signal": cur_sig, "security": sec}
+
+    for raw_line in stdout.splitlines():
+        line = raw_line.strip()
+        if line.startswith("BSS "):
+            _flush()
+            cur_ssid = ""
+            cur_sig = 0
+            cur_rsn = False
+            cur_wpa = False
+            cur_privacy = False
+        elif line.startswith("SSID:"):
+            cur_ssid = line.split(":", 1)[1].strip()
+        elif line.startswith("signal:"):
+            m = re.search(r"(-?\d+(?:\.\d+)?)\s*dBm", line)
+            if m:
+                cur_sig = _dbm_to_percent(float(m.group(1)))
+        elif line.startswith("RSN:"):
+            cur_rsn = True
+        elif line.startswith("WPA:"):
+            cur_wpa = True
+        elif line.startswith("capability:") and "Privacy" in line:
+            cur_privacy = True
+
+    _flush()
+    return sorted(best.values(), key=lambda item: item["signal"], reverse=True)
+
+
 def scan_wifi_networks(iface: str = "wlan0") -> list[dict[str, Any]]:
-    """Scan nearby Wi-Fi networks using nmcli; returns [] when unavailable."""
-    if not is_nmcli_available():
-        return []
-    try:
-        res = subprocess.run(
-            ["nmcli", "-t", "-f", "SSID,SIGNAL,SECURITY", "dev", "wifi", "list", "ifname", iface, "--rescan", "yes"],
-            capture_output=True,
-            text=True,
-            timeout=15,
-            check=False,
-        )
-        if res.returncode != 0:
-            return []
-        return parse_nmcli_scan_output(res.stdout)
-    except Exception as exc:
-        logger.warning("Wi-Fi scan failed: %s", exc)
-        return []
+    """Scan nearby Wi-Fi networks via nmcli, falling back to `iw scan ap-force` when hostapd owns wlan0."""
+    if is_nmcli_available():
+        try:
+            res = subprocess.run(
+                ["nmcli", "-t", "-f", "SSID,SIGNAL,SECURITY", "dev", "wifi", "list", "ifname", iface, "--rescan", "yes"],
+                capture_output=True,
+                text=True,
+                timeout=15,
+                check=False,
+            )
+            if res.returncode == 0:
+                nets = parse_nmcli_scan_output(res.stdout)
+                if nets:
+                    return nets
+        except Exception as exc:
+            logger.warning("nmcli Wi-Fi scan failed: %s", exc)
+
+    if shutil.which("iw") is not None:
+        for cmd in (["iw", "dev", iface, "scan", "ap-force"], ["iw", "dev", iface, "scan"]):
+            try:
+                res = subprocess.run(cmd, capture_output=True, text=True, timeout=15, check=False)
+                if res.returncode == 0:
+                    nets = parse_iw_scan_output(res.stdout)
+                    if nets:
+                        return nets
+            except Exception as exc:
+                logger.warning("iw Wi-Fi scan failed (%s): %s", " ".join(cmd), exc)
+
+    return []
 
 
 def _get_connected_ssid(iface: str = "wlan0") -> str:
@@ -241,39 +309,34 @@ def apply_network_mode(cfg: dict[str, Any], iface: str = "wlan0") -> dict[str, A
             break
         time.sleep(0.5)
     subprocess.run(["nmcli", "connection", "delete", CLIENT_CON], capture_output=True, check=False)
+    subprocess.run(["nmcli", "dev", "wifi", "rescan", "ifname", iface], capture_output=True, check=False)
+    time.sleep(2.0)
 
-    add_cmd = [
-        "nmcli", "connection", "add",
-        "type", "wifi",
+    connect_cmd = [
+        "nmcli", "--wait", "25", "dev", "wifi", "connect", client_ssid,
         "ifname", iface,
-        "con-name", CLIENT_CON,
-        "autoconnect", "no",
-        "ssid", client_ssid,
+        "name", CLIENT_CON,
     ]
     if client_password:
-        add_cmd += ["wifi-sec.key-mgmt", "wpa-psk", "wifi-sec.psk", client_password]
+        connect_cmd += ["password", client_password]
 
-    add_res = subprocess.run(add_cmd, capture_output=True, text=True, timeout=15, check=False)
-    if add_res.returncode == 0:
-        up_res = subprocess.run(
-            ["nmcli", "--wait", "20", "connection", "up", CLIENT_CON],
-            capture_output=True,
-            text=True,
-            timeout=25,
-            check=False,
-        )
-        if up_res.returncode == 0:
-            ip = detect_local_ip()
-            return {
-                "ok": True,
-                "applied_live": True,
-                "active_mode": "client",
-                "ip": ip,
-                "message": f"Joined '{client_ssid}' at {ip}.",
-            }
-        err = (up_res.stderr or up_res.stdout).strip()
-    else:
-        err = (add_res.stderr or add_res.stdout).strip()
+    up_res = subprocess.run(
+        connect_cmd,
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    if up_res.returncode == 0:
+        ip = detect_local_ip()
+        return {
+            "ok": True,
+            "applied_live": True,
+            "active_mode": "client",
+            "ip": ip,
+            "message": f"Joined '{client_ssid}' at {ip}.",
+        }
+    err = (up_res.stderr or up_res.stdout).strip()
 
     logger.warning("Could not join Wi-Fi '%s': %s", client_ssid, err)
     if fallback:

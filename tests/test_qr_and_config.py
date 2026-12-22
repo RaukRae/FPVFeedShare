@@ -7,7 +7,7 @@ from pathlib import Path
 from src.config import ConfigManager, is_safe_filename
 from src.qr_gen import generate_qr_png_bytes, generate_qr_svg, viewer_url, wifi_qr_payload
 from src.rtsp_discovery import discover_rtsp_candidates, normalize_rtsp_url
-from src.wifi_manager import parse_nmcli_scan_output
+from src.wifi_manager import parse_iw_scan_output, parse_nmcli_scan_output
 
 
 def test_wifi_qr_escaping_and_nopass():
@@ -162,3 +162,31 @@ def test_qr_ready_and_client_fallback_detection(tmp_path: Path, monkeypatch):
     assert pub_fb["network"]["show_wifi_qr"] is True
     assert pub_fb["network"]["active_wifi_ssid"] == "FPV-Live"
     assert pub_fb["network"]["fell_back"] is True
+
+
+def test_iw_scan_parser():
+    sample = (
+        "BSS aa:bb:cc:dd:ee:01(on wlan0)\n"
+        "\tsignal: -72.00 dBm\n"
+        "\tcapability: ESS Privacy (0x0411)\n"
+        "\tSSID: ClubField\n"
+        "\tRSN: * Version: 1\n"
+        "BSS aa:bb:cc:dd:ee:02(on wlan0)\n"
+        "\tsignal: -48.00 dBm\n"
+        "\tcapability: ESS (0x0401)\n"
+        "\tSSID: GuestOpen\n"
+        "BSS aa:bb:cc:dd:ee:03(on wlan0)\n"
+        "\tsignal: -55.00 dBm\n"
+        "\tcapability: ESS Privacy (0x0411)\n"
+        "\tSSID: ClubField\n"
+        "\tRSN: * Version: 1\n"
+        "BSS aa:bb:cc:dd:ee:04(on wlan0)\n"
+        "\tsignal: -40.00 dBm\n"
+        "\tSSID:\n"
+    )
+    nets = parse_iw_scan_output(sample)
+    assert [n["ssid"] for n in nets] == ["GuestOpen", "ClubField"]
+    assert nets[0]["security"] == "Open"
+    assert nets[0]["signal"] == 70
+    assert nets[1]["security"] == "WPA2"
+    assert nets[1]["signal"] == 58

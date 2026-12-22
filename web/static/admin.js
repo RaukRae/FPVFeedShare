@@ -19,6 +19,9 @@
 
   function renderStatus(st) {
     if (!st) return;
+    if (st.version && $("app-version")) {
+      $("app-version").textContent = `v${st.version}`;
+    }
     const dot = $("st-dot");
     dot.classList.toggle("is-live", st.state === "live");
     dot.classList.toggle("is-error", st.state === "error");
@@ -453,6 +456,28 @@
     }
     $("btn-sys-reboot").addEventListener("click", () => doSystemPower("reboot"));
     $("btn-sys-shutdown").addEventListener("click", () => doSystemPower("shutdown"));
+
+    $("btn-upload-update").addEventListener("click", () => $("update-file").click());
+    $("update-file").addEventListener("change", async (e) => {
+      const file = e.target.files[0];
+      e.target.value = "";
+      if (!file) return;
+      const fd = new FormData();
+      fd.append("file", file);
+      toast("Uploading update…");
+      try {
+        const resp = await fetch("/api/system/update/upload", { method: "POST", body: fd });
+        if (resp.status === 401) {
+          showLoginGate("Session expired — please sign in again.");
+          return;
+        }
+        const data = await resp.json().catch(() => ({}));
+        if (!resp.ok) throw new Error(data.detail || `HTTP ${resp.status}`);
+        toast(data.message || "Update uploaded");
+      } catch (err) {
+        toast(`Update failed: ${err.message}`);
+      }
+    });
 
     document.querySelectorAll("#network-mode-buttons .seg-btn").forEach((btn) => {
       btn.addEventListener("click", () => setNetworkModeUi(btn.dataset.netmode));

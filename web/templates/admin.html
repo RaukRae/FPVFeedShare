@@ -11,6 +11,7 @@
     <div class="admin-title">
       <span class="status-dot" id="st-dot"></span>
       <h1>FPVFeedShare Admin</h1>
+      <span class="version-pill" id="app-version"></span>
     </div>
     <nav class="admin-links">
       <a class="icon-btn" href="/">Viewer</a>
@@ -308,10 +309,18 @@
       </div>
     </section>
 
-    <!-- System Power -->
+    <!-- System Power & Updates -->
     <section class="panel">
-      <h2>System Power</h2>
-      <p class="panel-desc">Safely shut down or reboot the Raspberry Pi 4B before unplugging power (protects your M.2 SSD / SD card).</p>
+      <h2>System Power &amp; Updates</h2>
+      <p class="panel-desc">Update FPVFeedShare without reflashing (keeps all settings, password, logo, and frame), or safely shut down the Pi.</p>
+      <div class="upload-box">
+        <div style="flex:1; min-width:180px">
+          <strong>Update Software</strong>
+          <div style="font-size:0.82rem; color:var(--muted)">Upload a FPVFeedShare .zip or .tar.gz archive (e.g. GitHub Download ZIP)</div>
+        </div>
+        <input type="file" id="update-file" accept=".zip,.tar.gz,.tgz" hidden>
+        <button type="button" class="btn" id="btn-upload-update">Upload Update</button>
+      </div>
       <div style="display:flex; flex-wrap:wrap; justify-content:flex-end; gap:10px">
         <button type="button" class="btn" id="btn-sys-reboot">Reboot Pi</button>
         <button type="button" class="btn btn-danger" id="btn-sys-shutdown">Shut Down Pi</button>

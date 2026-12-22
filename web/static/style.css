@@ -37,6 +37,18 @@ html, body {
   background: #000;
 }
 
+.stage-body.is-hdmi,
+.stage-body.is-hdmi *,
+.stage-body.is-idle,
+.stage-body.is-idle * {
+  cursor: none !important;
+}
+
+.stage-body.is-idle .viewer-controls {
+  opacity: 0;
+  pointer-events: none;
+}
+
 .stage {
   position: relative;
   width: 100vw;
@@ -318,6 +330,7 @@ html, body {
   border-radius: 999px;
   background: rgba(8, 12, 16, 0.86);
   border: 1px solid rgba(255, 255, 255, 0.15);
+  transition: opacity 0.25s ease;
 }
 
 .icon-btn {
@@ -434,6 +447,16 @@ html, body {
   margin: 0;
   font-size: 1.25rem;
   font-weight: 700;
+}
+
+.version-pill {
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: var(--muted);
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  padding: 2px 9px;
 }
 
 .admin-links {

@@ -6,6 +6,7 @@ from pathlib import Path
 
 from fastapi.testclient import TestClient
 
+from src import APP_VERSION
 from src.server import create_app
 
 # Minimal valid 1x1 transparent PNG
@@ -51,6 +52,7 @@ def test_config_status_and_qr_endpoints(tmp_path: Path):
     r_st = client.get("/api/status")
     assert r_st.status_code == 200
     assert "state" in r_st.json()
+    assert r_st.json()["version"] == APP_VERSION
 
     r_wifi = client.get("/api/qr/wifi.svg")
     assert r_wifi.status_code == 200
@@ -198,3 +200,43 @@ def test_system_power_endpoint_and_auth(tmp_path: Path):
 
     assert owner.post("/api/admin/password", json={"new_password": "lock"}).status_code == 200
     assert stranger.post("/api/system/power", json={"action": "shutdown"}).status_code == 401
+
+
+def test_system_update_upload_and_auth(tmp_path: Path):
+    import io
+    import zipfile
+
+    app = create_app(data_dir=tmp_path, start_ingest=False)
+    owner = TestClient(app)
+    stranger = TestClient(app)
+
+    # Reject non-archive extension
+    assert owner.post("/api/system/update/upload", files={"file": ("bad.txt", b"hi", "text/plain")}).status_code == 400
+
+    # Reject zip missing src/server.py
+    bad_buf = io.BytesIO()
+    with zipfile.ZipFile(bad_buf, "w") as zf:
+        zf.writestr("README.md", "nope")
+    assert owner.post(
+        "/api/system/update/upload",
+        files={"file": ("bad.zip", bad_buf.getvalue(), "application/zip")},
+    ).status_code == 400
+
+    # Accept valid GitHub-style zip containing <repo>/src/server.py
+    good_buf = io.BytesIO()
+    with zipfile.ZipFile(good_buf, "w") as zf:
+        zf.writestr("FPVFeedShare-main/src/server.py", "# ok")
+    r_ok = owner.post(
+        "/api/system/update/upload",
+        files={"file": ("update.zip", good_buf.getvalue(), "application/zip")},
+    )
+    assert r_ok.status_code == 200
+    assert r_ok.json()["ok"] is True
+    assert r_ok.json()["applied_live"] is False
+
+    # Enforce admin auth
+    assert owner.post("/api/admin/password", json={"new_password": "lock"}).status_code == 200
+    assert stranger.post(
+        "/api/system/update/upload",
+        files={"file": ("update.zip", good_buf.getvalue(), "application/zip")},
+    ).status_code == 401
