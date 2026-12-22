@@ -1,3 +1,3 @@
 """FPVFeedShare — DJI Goggles 2 (HaloOS) Raspberry Pi 4B streaming hub."""
 
-APP_VERSION = "1.0.14"
+APP_VERSION = "1.0.15"
