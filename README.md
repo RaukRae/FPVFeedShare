@@ -79,16 +79,14 @@ The installer prints your one-time setup code at the end. Use it to [choose your
 
 ## Updating an Existing Pi
 
-1. On GitHub, choose **Code › Download ZIP**. Do not unpack the file.
-2. Open `/admin`, go to **System Power & Updates**, tap **Upload Update** and pick the ZIP.
+1. Download **`fpvfeedshare-<version>-update.tar.gz`** from the [**Releases page**](https://github.com/RaukRae/FPVFeedShare/releases). Do not unpack the file.
+2. Open `/admin`, go to **System Power & Updates**, tap **Upload Update** and pick the file.
 3. Keep the page open. It says whether the update succeeded or failed, and why.
 4. Reload the page and sign in again.
 
-**Version 1.0.19 or older:** its updater cannot read GitHub's ZIP and does not report the error. For this one update, unpack the ZIP, open a terminal in the `FPVFeedShare-main` folder, and upload the file this creates:
+**Version 1.0.19 or older:** the page does not report the result. Wait two minutes, then reload it and check the version number at the top.
 
-```bash
-tar -czf fpvfeed-update.tar.gz src web pi requirements.txt config.default.json README.md
-```
+From version 1.0.20, GitHub's **Code › Download ZIP** also works. Older versions cannot read that ZIP.
 
 Your settings are kept. Two things change if your Pi still uses the old defaults:
 
