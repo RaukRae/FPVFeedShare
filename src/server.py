@@ -7,6 +7,7 @@ import asyncio
 import io
 import json
 import logging
+import mimetypes
 import os
 import secrets
 import shutil
@@ -22,7 +23,8 @@ from typing import Any, AsyncIterator
 import httpx
 import uvicorn
 from fastapi import FastAPI, File, HTTPException, Request, UploadFile
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response, StreamingResponse
+from fastapi.concurrency import run_in_threadpool
+from fastapi.responses import HTMLResponse, JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
 from . import APP_VERSION
@@ -116,6 +118,17 @@ def create_app(
     app.state.ingest = ingest
     app.state.broadcaster = broadcaster
     sessions: set[str] = set()
+    scan_lock = threading.Lock()
+    last_scan: dict[str, Any] = {"finished_at": None, "networks": []}
+    wifi_switch_lock = threading.Lock()
+
+    @app.exception_handler(Exception)
+    async def unexpected_error(request: Request, exc: Exception) -> JSONResponse:
+        """Tell the admin panel what failed; the full traceback still goes to the server log."""
+        reason = type(exc).__name__
+        if isinstance(exc, OSError) and exc.strerror:
+            reason = exc.strerror
+        return JSONResponse({"detail": f"Internal server error: {reason}"}, status_code=500)
 
     def is_authenticated(request: Request) -> bool:
         if not cfg_mgr.is_admin_password_set():
@@ -240,7 +253,7 @@ def create_app(
             raise HTTPException(status_code=500, detail=f"Failed to save settings: {exc}") from exc
         broadcaster.publish("config", new_cfg)
         if ingest_changed and start_ingest:
-            ingest.restart()
+            await run_in_threadpool(ingest.restart)
         return JSONResponse({"config": new_cfg, "ingest_restarted": bool(ingest_changed and start_ingest)})
 
     def _status_payload() -> dict[str, Any]:
@@ -249,11 +262,11 @@ def create_app(
         return st
 
     @app.get("/api/status")
-    async def get_status() -> JSONResponse:
+    def get_status() -> JSONResponse:
         return JSONResponse(_status_payload())
 
     @app.post("/api/restart")
-    async def restart_ingest(request: Request) -> JSONResponse:
+    def restart_ingest(request: Request) -> JSONResponse:
         require_admin(request)
         if start_ingest:
             ingest.restart()
@@ -390,7 +403,7 @@ def create_app(
                     pub.get("network", {}).get("active_wifi_password"),
                 )
                 yield f"event: config\ndata: {json.dumps(pub)}\n\n"
-                yield f"event: status\ndata: {json.dumps(_status_payload())}\n\n"
+                yield f"event: status\ndata: {json.dumps(await run_in_threadpool(_status_payload))}\n\n"
                 while True:
                     if await request.is_disconnected():
                         break
@@ -419,7 +432,7 @@ def create_app(
                         if qr_sig != last_qr_sig:
                             last_qr_sig = qr_sig
                             yield f"event: config\ndata: {json.dumps(pub)}\n\n"
-                        yield f"event: status\ndata: {json.dumps(_status_payload())}\n\n"
+                        yield f"event: status\ndata: {json.dumps(await run_in_threadpool(_status_payload))}\n\n"
             finally:
                 broadcaster.unsubscribe(q)
 
@@ -436,16 +449,24 @@ def create_app(
     # ------------------------------------------------------------------ Network / Wi-Fi Mode
 
     @app.get("/api/network/status")
-    async def network_status(request: Request) -> JSONResponse:
+    def network_status(request: Request) -> JSONResponse:
         require_admin(request)
         return JSONResponse(get_wifi_status(cfg_mgr.get()))
 
     @app.get("/api/network/scan")
-    async def network_scan(request: Request) -> JSONResponse:
+    def network_scan(request: Request) -> JSONResponse:
         require_admin(request)
+        requested_at = time.monotonic()
+        with scan_lock:
+            # Devices that asked while a scan was running share its result.
+            finished_at = last_scan["finished_at"]
+            if finished_at is None or finished_at < requested_at:
+                last_scan["networks"] = scan_wifi_networks()
+                last_scan["finished_at"] = time.monotonic()
+            networks = last_scan["networks"]
         return JSONResponse({
             "nmcli_available": is_nmcli_available(),
-            "networks": scan_wifi_networks(),
+            "networks": networks,
         })
 
     @app.post("/api/network/apply")
@@ -469,11 +490,11 @@ def create_app(
 
         live = is_nmcli_available()
         if live:
-            full_cfg = cfg_mgr.get()
-
             def _switch_later() -> None:
                 time.sleep(0.5)
-                apply_network_mode(full_cfg)
+                # One switch at a time: two devices applying together must not fight over wlan0.
+                with wifi_switch_lock:
+                    apply_network_mode(cfg_mgr.get())
                 broadcaster.publish("config", cfg_mgr.get_public())
 
             threading.Thread(target=_switch_later, name="fpv-wifi-switch", daemon=True).start()
@@ -579,7 +600,7 @@ def create_app(
             _delete_old_asset(old_name)
         broadcaster.publish("config", new_cfg)
         if ingest_changed and start_ingest:
-            ingest.restart()
+            await run_in_threadpool(ingest.restart)
         return JSONResponse({"filename": filename, "url": f"/assets/{filename}", "config": new_cfg})
 
     @app.delete("/api/assets/logo")
@@ -590,7 +611,7 @@ def create_app(
         _delete_old_asset(old_name)
         broadcaster.publish("config", new_cfg)
         if ingest_changed and start_ingest:
-            ingest.restart()
+            await run_in_threadpool(ingest.restart)
         return JSONResponse({"ok": True, "config": new_cfg})
 
     @app.post("/api/assets/frame")
@@ -605,7 +626,7 @@ def create_app(
             _delete_old_asset(old_name)
         broadcaster.publish("config", new_cfg)
         if ingest_changed and start_ingest:
-            ingest.restart()
+            await run_in_threadpool(ingest.restart)
         return JSONResponse({"filename": filename, "url": f"/assets/{filename}", "config": new_cfg})
 
     @app.delete("/api/assets/frame")
@@ -620,17 +641,26 @@ def create_app(
         _delete_old_asset(old_name)
         broadcaster.publish("config", new_cfg)
         if ingest_changed and start_ingest:
-            ingest.restart()
+            await run_in_threadpool(ingest.restart)
         return JSONResponse({"ok": True, "config": new_cfg})
 
     @app.get("/assets/{filename}")
-    async def serve_asset(filename: str) -> FileResponse:
+    def serve_asset(filename: str) -> Response:
         if not is_safe_filename(filename):
             raise HTTPException(status_code=400, detail="Invalid asset name")
         path = cfg_mgr.asset_path(filename)
-        if path is None or not path.exists():
+        if path is None:
             raise HTTPException(status_code=404, detail="Asset not found")
-        return FileResponse(path, headers={"Cache-Control": "public, max-age=86400"})
+        # Read it in one go: another device may replace the logo or frame, which deletes this file.
+        try:
+            data = path.read_bytes()
+        except OSError as exc:
+            raise HTTPException(status_code=404, detail="Asset not found") from exc
+        return Response(
+            content=data,
+            media_type=mimetypes.guess_type(filename)[0] or "application/octet-stream",
+            headers={"Cache-Control": "public, max-age=86400"},
+        )
 
     # ------------------------------------------------------------------ WebRTC WHEP proxy
 

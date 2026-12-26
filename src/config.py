@@ -6,6 +6,7 @@ import copy
 import hashlib
 import hmac
 import json
+import math
 import os
 import re
 import secrets
@@ -24,6 +25,12 @@ VALID_FRAME_STYLES = {"none", "corners", "racing", "cinema", "custom"}
 VALID_BANDS = {"5ghz", "2.4ghz"}
 VALID_NETWORK_MODES = {"hotspot", "client"}
 VALID_USB_MBPS = {10, 15, 20, 30, 40, 50}
+MEDIAMTX_PORTS = {
+    "mediamtx_rtsp_port": 8554,
+    "mediamtx_webrtc_port": 8889,
+    "mediamtx_hls_port": 8888,
+    "mediamtx_api_port": 9997,
+}
 _HEX_COLOR_RE = re.compile(r"^#[0-9a-fA-F]{6}$")
 _SAFE_FILENAME_RE = re.compile(r"^[A-Za-z0-9._-]+$")
 
@@ -34,6 +41,8 @@ def deep_merge(base: dict[str, Any], override: dict[str, Any]) -> dict[str, Any]
     for key, value in override.items():
         if key in result and isinstance(result[key], dict) and isinstance(value, dict):
             result[key] = deep_merge(result[key], value)
+        elif key in result and isinstance(result[key], dict):
+            continue  # A section can only be replaced by another section, never by null or a plain value.
         else:
             result[key] = copy.deepcopy(value)
     return result
@@ -108,6 +117,24 @@ def verify_admin_password(password: str, hash_hex: str, salt_hex: str) -> bool:
     return hmac.compare_digest(computed, hash_hex)
 
 
+def _json_safe(value: Any) -> Any:
+    """Deep-copy a JSON value, dropping NaN/Infinity and broken Unicode that cannot be sent back to browsers."""
+    if isinstance(value, dict):
+        return {_json_safe(k): _json_safe(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_json_safe(v) for v in value]
+    if isinstance(value, str):
+        return value.encode("utf-8", errors="replace").decode("utf-8")
+    if isinstance(value, float) and not math.isfinite(value):
+        return None
+    return value
+
+
+def _safe_port(value: Any, default: int) -> int:
+    port = _safe_int(value, default)
+    return port if 1 <= port <= 65535 else default
+
+
 def _safe_int(value: Any, default: int) -> int:
     """Safely coerce a numeric value or string to int, returning default on invalid/empty input."""
     if value is None or isinstance(value, bool):
@@ -120,7 +147,7 @@ def _safe_int(value: Any, default: int) -> int:
 
 def validate_and_clamp_config(cfg: dict[str, Any]) -> dict[str, Any]:
     """Validate user-editable fields and normalize unsafe/out-of-range values."""
-    out = copy.deepcopy(cfg)
+    out = _json_safe(cfg)
 
     hotspot = out.setdefault("hotspot", {})
     hotspot["ssid"] = str(hotspot.get("ssid", "FPV-Live")).strip()[:32] or "FPV-Live"
@@ -156,6 +183,8 @@ def validate_and_clamp_config(cfg: dict[str, Any]) -> dict[str, Any]:
     stream["gathering_fps"] = max(15, min(60, _safe_int(stream.get("gathering_fps", 30), 30)))
     stream["gathering_height"] = max(360, min(1080, _safe_int(stream.get("gathering_height", 720), 720)))
     stream["demo_mode"] = bool(stream.get("demo_mode", False))
+    for key, default_port in MEDIAMTX_PORTS.items():
+        stream[key] = _safe_port(stream.get(key), default_port)
 
     hdmi = out.setdefault("hdmi", {})
     hdmi["show_qr"] = bool(hdmi.get("show_qr", True))
