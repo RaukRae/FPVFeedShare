@@ -20,6 +20,8 @@ from .rtsp_discovery import find_active_rtsp_url
 
 logger = logging.getLogger(__name__)
 
+VIEWER_COUNT_TTL_SEC = 1.0
+
 
 def _is_mediamtx_reachable(port: int, timeout: float = 0.4) -> bool:
     """Return True if MediaMTX is accepting TCP connections on localhost:port."""
@@ -94,6 +96,12 @@ class IngestManager:
         self._started_at: Optional[float] = None
         self._last_error = ""
         self._usb_detected = False
+
+        # Shared by every open page, so extra devices don't add extra MediaMTX queries.
+        self._viewer_lock = threading.Lock()
+        self._viewer_count = 0
+        self._viewer_checked_at: Optional[float] = None
+        self._api_client = httpx.Client(timeout=0.35, trust_env=False)
 
     def start(self) -> None:
         with self._lock:
@@ -445,7 +453,7 @@ class IngestManager:
 
     def _query_mediamtx_viewers(self, api_port: int) -> int:
         try:
-            resp = httpx.get(f"http://127.0.0.1:{api_port}/v3/paths/get/live", timeout=0.35)
+            resp = self._api_client.get(f"http://127.0.0.1:{api_port}/v3/paths/get/live")
             if resp.status_code == 200:
                 data = resp.json()
                 readers = data.get("readers")
@@ -457,8 +465,18 @@ class IngestManager:
             pass
         return 0
 
+    def _get_viewer_count(self, api_port: int) -> int:
+        with self._viewer_lock:
+            checked_at = self._viewer_checked_at
+            if checked_at is None or time.monotonic() - checked_at >= VIEWER_COUNT_TTL_SEC:
+                self._viewer_count = self._query_mediamtx_viewers(api_port)
+                self._viewer_checked_at = time.monotonic()
+            return self._viewer_count
+
     def get_status(self) -> dict[str, Any]:
         cfg = self.config_manager.get()
+        # Query MediaMTX before taking the lock so a slow reply can't stall the ingest thread.
+        viewer_count = self._get_viewer_count(int(cfg["stream"]["mediamtx_api_port"]))
         with self._lock:
             uptime = round(time.monotonic() - self._started_at, 1) if self._started_at else 0.0
             status = {
@@ -472,7 +490,7 @@ class IngestManager:
                 "last_error": self._last_error,
                 "ffmpeg_available": self._ffmpeg_bin is not None,
                 "hw_encoder": self._hw_encoder or "unknown",
-                "viewer_count": self._query_mediamtx_viewers(int(cfg["stream"]["mediamtx_api_port"])),
+                "viewer_count": viewer_count,
                 "system_stats": {
                     "cpu_temp_c": _read_cpu_temp_c(),
                 },
