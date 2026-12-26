@@ -355,6 +355,10 @@
         <input type="file" id="update-file" accept=".zip,.tar.gz,.tgz" hidden>
         <button type="button" class="btn" id="btn-upload-update">Upload Update</button>
       </div>
+      <div class="update-result" id="update-result" role="status" hidden>
+        <span id="update-result-text"></span>
+        <button type="button" class="btn" id="btn-update-reload" hidden>Reload Page</button>
+      </div>
       <div style="display:flex; flex-wrap:wrap; justify-content:flex-end; gap:10px">
         <button type="button" class="btn" id="btn-sys-reboot">Reboot Pi</button>
         <button type="button" class="btn btn-danger" id="btn-sys-shutdown">Shut Down Pi</button>

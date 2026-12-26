@@ -261,6 +261,66 @@
     return "";
   }
 
+  function showUpdateResult(state, message, offerReload) {
+    const el = $("update-result");
+    el.hidden = false;
+    el.classList.toggle("is-ok", state === "succeeded");
+    el.classList.toggle("is-failed", state === "failed");
+    $("update-result-text").textContent = message;
+    $("btn-update-reload").hidden = !offerReload;
+    $("btn-upload-update").disabled = state === "running";
+  }
+
+  async function loadLastUpdate() {
+    const resp = await fetch("/api/system/update/status");
+    if (!resp.ok) return;
+    const st = await resp.json();
+    if (st.state === "running") {
+      await followUpdate("");
+    } else if (st.state !== "none") {
+      const when = new Date(st.time * 1000).toLocaleString();
+      const label = st.state === "succeeded" ? "Last update succeeded" : "Last update failed";
+      showUpdateResult(st.state, `${label} (${when}). ${st.message}`, false);
+    }
+  }
+
+  // Polls until the update ends. The server restarts on the way, so failed requests are expected.
+  async function followUpdate(updateId) {
+    const url = `/api/system/update/status?id=${encodeURIComponent(updateId)}`;
+    const deadline = Date.now() + 5 * 60 * 1000;
+    showUpdateResult("running", "Installing the update. Keep the Pi powered on…", false);
+    while (Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 2000));
+      let resp;
+      let st;
+      try {
+        resp = await fetch(url, { signal: AbortSignal.timeout(5000) });
+        st = await resp.json();
+      } catch (_) {
+        showUpdateResult("running", "The Pi is restarting FPVFeedShare…", false);
+        continue;
+      }
+      if (resp.status === 401) {
+        showUpdateResult("", "FPVFeedShare restarted. Reload and sign in to see the result.", true);
+        return;
+      }
+      if (resp.status === 404) {
+        showUpdateResult("", "FPVFeedShare restarted with a version that cannot report the result. Reload to check the version number.", true);
+        return;
+      }
+      if (!resp.ok) continue;
+      if (st.state === "succeeded") {
+        showUpdateResult("succeeded", `Update succeeded. ${st.message} Reload the page and sign in again.`, true);
+        return;
+      }
+      if (st.state === "failed") {
+        showUpdateResult("failed", `Update failed. ${st.message}`, false);
+        return;
+      }
+    }
+    showUpdateResult("failed", "The Pi did not report a result within 5 minutes. Check that you are still on its Wi-Fi, then reload this page. If it does not load, restart the Pi.", true);
+  }
+
   async function doSetup() {
     const new_password = $("setup-new").value;
     const problem = passwordProblem(new_password, $("setup-confirm").value);
@@ -529,6 +589,7 @@
     $("btn-sys-reboot").addEventListener("click", () => doSystemPower("reboot"));
     $("btn-sys-shutdown").addEventListener("click", () => doSystemPower("shutdown"));
 
+    $("btn-update-reload").addEventListener("click", () => window.location.reload());
     $("btn-upload-update").addEventListener("click", () => $("update-file").click());
     $("update-file").addEventListener("change", async (e) => {
       const file = e.target.files[0];
@@ -536,7 +597,7 @@
       if (!file) return;
       const fd = new FormData();
       fd.append("file", file);
-      toast("Uploading update…");
+      showUpdateResult("running", "Uploading the update…", false);
       try {
         const resp = await fetch("/api/system/update/upload", { method: "POST", body: fd });
         if (resp.status === 401) {
@@ -545,9 +606,10 @@
         }
         const data = await resp.json().catch(() => ({}));
         if (!resp.ok) throw new Error(data.detail || `HTTP ${resp.status}`);
-        toast(data.message || "Update uploaded");
+        if (data.applied_live) await followUpdate(data.update_id);
+        else showUpdateResult("", data.message, false);
       } catch (err) {
-        toast(`Update failed: ${err.message}`);
+        showUpdateResult("failed", `Update failed. ${err.message}`, false);
       }
     });
 
@@ -609,6 +671,7 @@
     renderStatus(st);
     refreshNetworkStatus();
     refreshSshStatus();
+    loadLastUpdate().catch((err) => console.warn("Could not load the last update result:", err));
 
     if (sseSource) sseSource.close();
     sseSource = new EventSource("/api/events");

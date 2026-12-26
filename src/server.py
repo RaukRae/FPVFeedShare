@@ -44,6 +44,8 @@ ALLOWED_FRAME_EXT = {".png", ".webp"}
 MAX_LOGO_BYTES = 5 * 1024 * 1024
 MAX_FRAME_BYTES = 10 * 1024 * 1024
 MAX_UPDATE_BYTES = 25 * 1024 * 1024
+UPDATE_STALE_SECONDS = 15 * 60
+SHUTDOWN_GRACE_SECONDS = 3
 ADMIN_COOKIE = "fpv_admin_session"
 MIN_PASSWORD_LENGTH = 8
 
@@ -377,6 +379,30 @@ def create_app(
             "message": "Shutting down Raspberry Pi safely…" if action == "shutdown" else "Rebooting Raspberry Pi…",
         })
 
+    # pi/apply-update.sh writes the same file, so the result survives the server restart.
+    update_status_path = cfg_mgr.data_dir / "update-status.json"
+
+    def write_update_status(update_id: str, state: str, message: str) -> None:
+        payload = {"id": update_id, "state": state, "message": message, "time": int(time.time())}
+        tmp = update_status_path.with_suffix(".json.tmp")
+        tmp.write_text(json.dumps(payload), encoding="utf-8")
+        tmp.replace(update_status_path)
+
+    def read_update_status() -> dict[str, Any]:
+        status: dict[str, Any] = {"id": "", "state": "none", "message": "", "time": 0}
+        try:
+            saved = json.loads(update_status_path.read_text(encoding="utf-8"))
+            status = {"id": str(saved["id"]), "state": str(saved["state"]),
+                      "message": str(saved["message"]), "time": int(saved["time"])}
+        except FileNotFoundError:
+            pass
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            logger.warning("Could not read %s: %s", update_status_path, exc)
+        # The Pi may have lost power halfway through.
+        if status["state"] == "running" and abs(time.time() - status["time"]) > UPDATE_STALE_SECONDS:
+            status.update(state="failed", message="The update was interrupted before it finished.")
+        return status
+
     @app.post("/api/system/update/upload")
     async def system_update_upload(request: Request, file: UploadFile = File(...)) -> JSONResponse:
         require_admin(request)
@@ -394,68 +420,88 @@ def create_app(
         if len(data) > MAX_UPDATE_BYTES:
             raise HTTPException(status_code=413, detail="Archive exceeds 25 MB limit")
 
-        # Validate that the archive actually contains src/server.py
-        has_server_py = False
+        # src/server.py may sit at the top or inside one folder, as in GitHub's Download ZIP.
+        # Keep this in step with pi/apply-update.sh.
         try:
             if suffix == ".zip":
                 with zipfile.ZipFile(io.BytesIO(data), "r") as zf:
                     names = [n.replace("\\", "/") for n in zf.namelist()]
-                    has_server_py = any(n == "src/server.py" or n.endswith("/src/server.py") for n in names)
             else:
                 with tarfile.open(fileobj=io.BytesIO(data), mode="r:gz") as tf:
-                    names = [m.name.lstrip("./") for m in tf.getmembers()]
-                    has_server_py = any(n == "src/server.py" or n.endswith("/src/server.py") for n in names)
+                    names = [m.name for m in tf.getmembers()]
         except Exception as exc:
             raise HTTPException(status_code=400, detail=f"Invalid archive: {exc}") from exc
 
-        if not has_server_py:
+        parts = [n.removeprefix("./").split("/") for n in names]
+        if not any(p[-2:] == ["src", "server.py"] and len(p) <= 3 for p in parts):
             raise HTTPException(status_code=400, detail="Archive does not look like FPVFeedShare (missing src/server.py)")
 
         apply_script = Path("/opt/fpvfeedshare/pi/apply-update.sh")
-        if not (os.name == "posix" and apply_script.exists()):
+        systemd_run = shutil.which("systemd-run")
+        if not (os.name == "posix" and apply_script.exists() and systemd_run):
             return JSONResponse({
                 "ok": True,
                 "applied_live": False,
                 "message": "Update archive validated. Live updates run on the Raspberry Pi 4B.",
             })
 
-        archive_path = Path(f"/tmp/fpvfeed-upload{suffix}")
-        archive_path.write_bytes(data)
+        if read_update_status()["state"] == "running":
+            raise HTTPException(status_code=409, detail="Another update is still being installed")
 
-        # Copy the script outside /opt/fpvfeedshare/pi so it cannot delete itself mid-run.
-        tmp_script = Path("/tmp/fpvfeed-apply-update.sh")
-        shutil.copy2(apply_script, tmp_script)
-        os.chmod(tmp_script, 0o755)
+        update_id = secrets.token_urlsafe(16)
+        write_update_status(update_id, "running", "Installing the update")
+        try:
+            archive_path = Path(f"/tmp/fpvfeed-upload{suffix}")
+            archive_path.write_bytes(data)
 
-        def _apply_later() -> None:
-            time.sleep(0.6)
-            systemd_run = shutil.which("systemd-run")
-            if systemd_run:
-                # Run in a separate transient unit so restarting fpvfeed-server won't kill the updater.
-                subprocess.run(
-                    [
-                        systemd_run,
-                        "--no-block",
-                        "--collect",
-                        "--unit=fpvfeed-updater",
-                        "/bin/bash",
-                        str(tmp_script),
-                        str(archive_path),
-                    ],
-                    check=False,
-                )
-            else:
-                subprocess.Popen(
-                    ["/bin/bash", str(tmp_script), str(archive_path)],
-                    start_new_session=True,
-                )
+            # Copy the script outside /opt/fpvfeedshare/pi so it cannot delete itself mid-run.
+            tmp_script = Path("/tmp/fpvfeed-apply-update.sh")
+            shutil.copy2(apply_script, tmp_script)
 
-        threading.Thread(target=_apply_later, name="fpv-update", daemon=True).start()
+            # Run in a separate transient unit so restarting fpvfeed-server won't kill the updater.
+            await run_in_threadpool(
+                subprocess.run,
+                [
+                    systemd_run,
+                    "--no-block",
+                    "--collect",
+                    "--unit=fpvfeed-updater",
+                    "/bin/bash",
+                    str(tmp_script),
+                    str(archive_path),
+                    update_id,
+                ],
+                check=True,
+                capture_output=True,
+                text=True,
+                timeout=15,
+            )
+        except (OSError, subprocess.SubprocessError) as exc:
+            logger.exception("Could not start the updater: %s", getattr(exc, "stderr", None) or exc)
+            write_update_status(update_id, "failed", "The updater could not be started.")
+            raise HTTPException(status_code=500, detail="The updater could not be started") from exc
+
         return JSONResponse({
             "ok": True,
             "applied_live": True,
-            "message": "Update uploaded! Applying and restarting services (~10 seconds)…",
+            "update_id": update_id,
+            "message": "Update uploaded. Installing it now…",
         })
+
+    @app.get("/api/system/update/status")
+    def system_update_status(request: Request, id: str = "") -> JSONResponse:
+        """Result of the last update.
+
+        The restart signs every admin out, so the page that started an update may also read
+        its result with the update's random id.
+        """
+        status = read_update_status()
+        if not (id and secrets.compare_digest(id.encode(), status["id"].encode())):
+            require_admin(request)
+        return JSONResponse(
+            {key: status[key] for key in ("state", "message", "time")},
+            headers={"Cache-Control": "no-store"},
+        )
 
     # ------------------------------------------------------------------ SSE live updates
 
@@ -799,7 +845,14 @@ def main() -> None:
         level=getattr(logging, args.log_level.upper(), logging.INFO),
         format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
     )
-    uvicorn.run("src.server:app", host=args.host, port=args.port, log_level=args.log_level)
+    uvicorn.run(
+        "src.server:app",
+        host=args.host,
+        port=args.port,
+        log_level=args.log_level,
+        # Open pages keep an endless event stream, which would otherwise block a restart.
+        timeout_graceful_shutdown=SHUTDOWN_GRACE_SECONDS,
+    )
 
 
 if __name__ == "__main__":
