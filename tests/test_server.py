@@ -2,8 +2,13 @@
 
 from __future__ import annotations
 
+import os
+import shutil
+import subprocess
+import threading
 from pathlib import Path
 
+import pytest
 from fastapi.testclient import TestClient
 
 from src import APP_VERSION
@@ -200,6 +205,30 @@ def test_system_power_endpoint_and_auth(tmp_path: Path):
 
     assert owner.post("/api/admin/password", json={"new_password": "lock"}).status_code == 200
     assert stranger.post("/api/system/power", json={"action": "shutdown"}).status_code == 401
+
+
+@pytest.mark.skipif(
+    os.name != "posix" or not Path("/sys").exists(), reason="live power control is Linux-only"
+)
+@pytest.mark.parametrize(("action", "verb"), [("shutdown", "poweroff"), ("reboot", "reboot")])
+def test_system_power_runs_systemctl(tmp_path: Path, monkeypatch, action: str, verb: str):
+    commands: list[list[str]] = []
+    called = threading.Event()
+
+    def fake_run(cmd, **_kwargs):
+        commands.append(cmd)
+        called.set()
+
+    monkeypatch.setattr(shutil, "which", lambda name: f"/fake/{name}")
+    monkeypatch.setattr(subprocess, "run", fake_run)
+
+    r = _make_client(tmp_path).post("/api/system/power", json={"action": action})
+    assert r.status_code == 200
+    assert r.json()["applied_live"] is True
+
+    # The command runs from a delayed background thread; wait while the mock is still in place.
+    assert called.wait(timeout=5)
+    assert commands == [["/fake/systemctl", verb]]
 
 
 def test_system_update_upload_and_auth(tmp_path: Path):
