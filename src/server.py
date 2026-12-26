@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import hashlib
 import io
 import json
 import logging
 import mimetypes
 import os
+import re
 import secrets
 import shutil
 import subprocess
@@ -83,11 +85,19 @@ class EventBroadcaster:
             self._loop.call_soon_threadsafe(_push)
 
 
+def _versioned_static_url(match: re.Match[str]) -> str:
+    path = STATIC_DIR / match[1]
+    if not path.is_file():
+        return match[0]
+    return f"{match[0]}?v={hashlib.sha256(path.read_bytes()).hexdigest()[:12]}"
+
+
 def _read_template(name: str) -> str:
     path = TEMPLATES_DIR / name
     if not path.exists():
         raise HTTPException(status_code=404, detail=f"Template {name} missing")
-    return path.read_text(encoding="utf-8")
+    # Phones have no hard refresh, so give changed scripts and styles a new address.
+    return re.sub(r"/static/([\w.-]+)", _versioned_static_url, path.read_text(encoding="utf-8"))
 
 
 def create_app(
@@ -180,15 +190,15 @@ def create_app(
 
     @app.get("/", response_class=HTMLResponse)
     async def viewer_page() -> HTMLResponse:
-        return HTMLResponse(_read_template("viewer.html"))
+        return HTMLResponse(_read_template("viewer.html"), headers={"Cache-Control": "no-cache"})
 
     @app.get("/hdmi", response_class=HTMLResponse)
     async def hdmi_page() -> HTMLResponse:
-        return HTMLResponse(_read_template("hdmi.html"))
+        return HTMLResponse(_read_template("hdmi.html"), headers={"Cache-Control": "no-cache"})
 
     @app.get("/admin", response_class=HTMLResponse)
     async def admin_page() -> HTMLResponse:
-        return HTMLResponse(_read_template("admin.html"))
+        return HTMLResponse(_read_template("admin.html"), headers={"Cache-Control": "no-cache"})
 
     # ------------------------------------------------------------------ Admin Auth
 

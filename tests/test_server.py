@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import subprocess
 import threading
@@ -11,7 +12,7 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-from src import APP_VERSION
+from src import APP_VERSION, server
 from src.config import ConfigManager
 from src.server import create_app
 
@@ -48,6 +49,25 @@ def test_html_pages_render(tmp_path: Path):
         r = client.get(route)
         assert r.status_code == 200
         assert needle in r.text
+
+
+def test_pages_link_scripts_by_content(tmp_path: Path, monkeypatch):
+    static = tmp_path / "static"
+    static.mkdir()
+    monkeypatch.setattr(server, "STATIC_DIR", static)
+    client = TestClient(create_app(data_dir=tmp_path / "data", start_ingest=False))
+
+    def script_url() -> str:
+        page = client.get("/")
+        assert page.headers["cache-control"] == "no-cache"
+        return re.search(r'src="(/static/overlay\.js[^"]*)"', page.text)[1]
+
+    (static / "overlay.js").write_text("old")
+    before = script_url()
+    assert client.get(before).text == "old"
+    assert script_url() == before
+    (static / "overlay.js").write_text("new")
+    assert script_url() != before
 
 
 def test_config_status_and_qr_endpoints(tmp_path: Path):
