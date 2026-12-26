@@ -771,7 +771,7 @@ def create_app(
         qs = f"?{request.url.query}" if request.url.query else ""
         target = f"http://127.0.0.1:{hls_port}/live/{path}{qs}"
         try:
-            async with httpx.AsyncClient(timeout=8.0) as client:
+            async with httpx.AsyncClient(timeout=15.0) as client:
                 resp = await client.get(target)
         except httpx.RequestError as exc:
             raise HTTPException(status_code=502, detail=f"MediaMTX HLS unavailable: {exc}") from exc

@@ -21,6 +21,9 @@ hlsAddress: :8888
 hlsVariant: fmp4
 hlsSegmentCount: 7
 hlsSegmentDuration: 500ms
+# Keep HLS ready. On demand, the first viewer waits for up to three keyframes, and the
+# goggles' own video is passed through, so its keyframe interval can be several seconds.
+hlsAlwaysRemux: yes
 
 webrtc: yes
 webrtcAddress: :8889

@@ -216,8 +216,8 @@
     }
   }
 
-  // MediaMTX builds the HLS stream on demand, so the first viewer can wait several seconds.
-  const NATIVE_FS_TIMEOUT_MS = 12000;
+  // Just after the feed starts, or on weak Wi-Fi, the HLS stream can take a while to load.
+  const NATIVE_FS_TIMEOUT_MS = 20000;
 
   /**
    * iPhone native fullscreen. HLS loads in its own hidden <video> while the WebRTC
@@ -237,7 +237,7 @@
     let loadTimer = null;
     let labelTimer = null;
 
-    const finish = (failed) => {
+    const finish = (failure = "") => {
       const wasActive = state === "active";
       state = "idle";
       clearTimeout(loadTimer);
@@ -247,9 +247,9 @@
       hlsVideo.pause();
       hlsVideo.removeAttribute("src");
       hlsVideo.load();
-      btn.textContent = failed ? "Unavailable" : label;
-      if (failed) {
-        labelTimer = setTimeout(() => { btn.textContent = label; }, 2500);
+      btn.textContent = failure || label;
+      if (failure) {
+        labelTimer = setTimeout(() => { btn.textContent = label; }, 4000);
       }
       if (wasActive) player.start();
     };
@@ -272,15 +272,15 @@
     hlsVideo.addEventListener("playing", enterNative);
     hlsVideo.addEventListener("webkitbeginfullscreen", markActive);
     hlsVideo.addEventListener("webkitendfullscreen", () => {
-      if (state !== "idle") finish(false);
+      if (state !== "idle") finish();
     });
     hlsVideo.addEventListener("error", () => {
-      if (state !== "idle") finish(true);
+      if (state !== "idle") finish("No stream");
     });
 
     btn.addEventListener("click", () => {
       if (state !== "idle") {
-        finish(false); // a second tap while loading cancels
+        finish(); // a second tap while loading cancels
         return;
       }
       clearTimeout(labelTimer);
@@ -288,7 +288,7 @@
       btn.textContent = "Loading…";
       loadTimer = setTimeout(() => {
         if (hlsVideo.webkitDisplayingFullscreen) markActive();
-        else finish(true);
+        else finish(hlsVideo.readyState > 0 ? "Fullscreen blocked" : "Timed out");
       }, NATIVE_FS_TIMEOUT_MS);
       hlsVideo.src = `/hls/index.m3u8?t=${Date.now()}`;
       // play() must run inside the tap: it is what lets WebKit allow fullscreen later.
