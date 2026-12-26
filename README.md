@@ -9,7 +9,7 @@ Turn a **Raspberry Pi 4B** into a plug-and-play **DJI Goggles 2 (HaloOS)** live-
   - **Gathering (10+ Viewers)**: 720p30 ~2.2 Mb/s hardware-encoded (`h264_v4l2m2m` on Pi 4B) so crowds can watch smoothly over Wi-Fi
 - **HDMI output with on-screen QR codes**: plug a monitor/TV into micro-HDMI; attendees scan **1. Join Wi-Fi** and **2. Watch Live** straight off the screen (QR codes stay hidden until the IP is ready and update automatically)
 - **Custom graphics overlay**: upload your pilot logo, set pilot name/subtitle/accent color, pick a built-in frame (`Corners`, `Racing`, `Cinema`) or upload a custom transparent 16:9 PNG frame — updates live on HDMI and every phone without interrupting the stream
-- **Optional Admin Password**: lock `/admin` so viewers on the Wi-Fi can only watch
+- **Protected admin panel**: viewers on the Wi-Fi can only watch; `/admin` needs your own password
 
 ---
 
@@ -42,7 +42,17 @@ Insert the microSD card into the Pi 4B, connect your goggles and optional micro-
 - **Friends Viewer**: `http://10.42.0.1:8080/`
 - **HDMI Kiosk**: `http://10.42.0.1:8080/hdmi` *(opens automatically on the Pi's HDMI screen)*
 - **Pilot Admin**: `http://10.42.0.1:8080/admin`
-- **SSH (optional)**: `ssh pi@10.42.0.1` *(default password: `fpv12345`)*
+
+### 4. Choose your admin password
+Do this before you share the Wi-Fi with guests. Until it is done, the HDMI screen shows the setup code instead of the guest QR codes.
+
+1. Find the Pi's one-time **setup code**:
+   - **With a screen**: it is shown on the HDMI screen.
+   - **Without a screen**: give the Pi about 3 minutes for its first boot, unplug it, and put the microSD card in a computer. The code is in `fpvfeed-setup-code.txt` on the small boot drive that appears. Put the card back and start the Pi.
+2. Join the hotspot, open `http://10.42.0.1:8080/admin`, and enter the code and a new admin password (at least 8 characters, different from the Wi-Fi password).
+
+### SSH (optional)
+SSH password login is off in the ready-made image. To use SSH, set a separate password under **SSH Password** in `/admin`, then connect with `ssh pi@10.42.0.1`.
 
 ---
 
@@ -62,6 +72,20 @@ sudo FPV_SSID="MyDrone-Live" FPV_PASS="flyhigh99" bash pi/install.sh
 ```
 
 The password must be 8 to 63 characters. Both values are saved and survive reboots. Running the installer again never replaces a name or password you have already customized; change those in the admin panel.
+
+The installer prints your one-time setup code at the end. Use it to [choose your admin password](#4-choose-your-admin-password).
+
+---
+
+## Updating an Existing Pi
+
+Your settings are kept. Two things change if your Pi still uses the old defaults:
+
+- **No admin password yet**: `/admin` asks for the setup code once, as in [Choose your admin password](#4-choose-your-admin-password). If you already set an admin password, it keeps working.
+- **SSH password still `fpv12345`**: that password stops working, because every guest could know it. Set a new one under **SSH Password** in `/admin`. SSH keys and any other password keep working.
+
+### Forgot the admin password?
+Put the microSD card in a computer and create an empty file named `fpvfeed-reset-admin.txt` on the boot drive. On the next start, the Pi removes the old password and creates a new setup code.
 
 ---
 
@@ -87,7 +111,8 @@ Open `http://10.42.0.1:8080/admin` on your phone to control everything live:
 - **Goggles Input**: **Auto**, **Direct USB Only**, or **Wi-Fi RTSP Only**, plus USB bitrate (`10–50 Mb/s`), OSD toggle, and Screen Sharing toggle.
 - **HDMI Display & QR Codes**: toggle the on-screen QR HUD on/off and choose its corner.
 - **Pi Wi-Fi Mode**: switch the Raspberry Pi 4B between **Create Hotspot** (standalone flying-field AP) and **Join Existing Wi-Fi** (scan & join a home/venue router or phone hotspot, with optional auto-fallback back to the hotspot if that Wi-Fi isn't available). Both HDMI QR codes update automatically to match the active network and IP.
-- **Admin Password**: optionally lock `/admin` so viewers on the Wi-Fi can only watch the stream.
+- **Admin Password**: change the password that keeps viewers on the Wi-Fi out of `/admin`.
+- **SSH Password**: set a separate password if you want to log in to the Pi over SSH.
 - **Custom Graphics Overlay**:
   - Pilot/Team name, subtitle, accent color
   - Logo upload (PNG/SVG/WebP/JPG), position, and size

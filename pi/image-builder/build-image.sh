@@ -13,7 +13,9 @@ VERSION="${1:-dev}"
 MEDIAMTX_VER="${MEDIAMTX_VER:-v1.11.3}"
 BASE_IMAGE_URL="${BASE_IMAGE_URL:-https://downloads.raspberrypi.com/raspios_lite_arm64_latest}"
 DEFAULT_USER="${DEFAULT_USER:-pi}"
-DEFAULT_PASS="${DEFAULT_PASS:-fpv12345}"
+# Optional SSH password for private builds. Empty (the default) ships with SSH password login off;
+# the owner sets a password in /admin.
+DEFAULT_PASS="${DEFAULT_PASS:-}"
 DEFAULT_HOSTNAME="${DEFAULT_HOSTNAME:-fpvpi}"
 WIFI_REGDOM="${WIFI_REGDOM:-US}"
 EXPAND_MB="${EXPAND_MB:-2560}"
@@ -164,8 +166,12 @@ chroot "$MOUNT_DIR" /usr/bin/env \
     useradd -m -s /bin/bash "$DEFAULT_USER"
   fi
   usermod -s /bin/bash "$DEFAULT_USER"
-  passwd -u "$DEFAULT_USER" 2>/dev/null || true
-  echo "${DEFAULT_USER}:${DEFAULT_PASS}" | chpasswd
+  if [[ -n "$DEFAULT_PASS" ]]; then
+    echo "${DEFAULT_USER}:${DEFAULT_PASS}" | chpasswd
+  else
+    # No password matches "*". SSH keys still work.
+    usermod -p "*" "$DEFAULT_USER"
+  fi
   mkdir -p "/home/${DEFAULT_USER}"
   chown "${DEFAULT_USER}:${DEFAULT_USER}" "/home/${DEFAULT_USER}"
   usermod -aG sudo,video,render,plugdev,input,netdev "$DEFAULT_USER" 2>/dev/null || true

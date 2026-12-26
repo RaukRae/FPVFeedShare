@@ -36,6 +36,13 @@
       <span id="status-text">STANDBY</span>
     </div>
 
+    <aside class="qr-hud setup-hud pos-bottom-right is-hidden" id="setup-hud" aria-label="First-Time Setup">
+      <div class="qr-step">Set up this Pi to show the guest QR codes</div>
+      <div id="setup-wifi"></div>
+      <div>Open <strong id="setup-url"></strong></div>
+      <div>Setup code <strong class="setup-code" id="setup-code"></strong></div>
+    </aside>
+
     <aside class="qr-hud pos-bottom-right is-hidden" id="qr-hud" aria-label="Join and Watch QR Codes">
       <div class="qr-card" id="qr-wifi-card">
         <div class="qr-step">1. Join Wi-Fi</div>

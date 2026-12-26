@@ -381,6 +381,17 @@ html, body {
   display: none;
 }
 
+.setup-hud {
+  flex-direction: column;
+  gap: 8px;
+}
+
+.setup-code {
+  font-family: monospace;
+  font-size: 1.6em;
+  letter-spacing: 0.08em;
+}
+
 .qr-card {
   display: flex;
   flex-direction: column;

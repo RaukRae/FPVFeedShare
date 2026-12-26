@@ -2,28 +2,32 @@
 
 from __future__ import annotations
 
+import contextlib
+import io
 import os
 import subprocess
-import sys
 from pathlib import Path
+from unittest import mock
 
 import pytest
 
 import src.wifi_manager as wifi
-from src.config import PROJECT_ROOT, ConfigManager
+from src.config import ConfigManager
+from src.seed_hotspot import main as seed_hotspot_main
 from src.seed_hotspot import seed_hotspot
 
 
 def _run_installer_step(data_dir: Path, **env: str) -> subprocess.CompletedProcess[str]:
+    """Run what pi/install.sh runs, in-process because conftest.py blocks starting commands."""
     base = {k: v for k, v in os.environ.items() if k not in {"FPV_SSID", "FPV_PASS"}}
-    return subprocess.run(
-        [sys.executable, "-m", "src.seed_hotspot"],
-        cwd=PROJECT_ROOT,
-        env={**base, "FPVFEED_DATA_DIR": str(data_dir), **env},
-        capture_output=True,
-        text=True,
-        check=False,
-    )
+    out, err = io.StringIO(), io.StringIO()
+    with (
+        mock.patch.dict(os.environ, {**base, "FPVFEED_DATA_DIR": str(data_dir), **env}, clear=True),
+        contextlib.redirect_stdout(out),
+        contextlib.redirect_stderr(err),
+    ):
+        code = seed_hotspot_main()
+    return subprocess.CompletedProcess("src.seed_hotspot", code, out.getvalue(), err.getvalue())
 
 
 def _hotspot(data_dir: Path) -> tuple[str, str]:

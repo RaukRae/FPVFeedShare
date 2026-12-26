@@ -92,6 +92,10 @@ if id "$RUN_USER" >/dev/null 2>&1; then
   chown -R "$RUN_USER:$RUN_USER" "$INSTALL_DIR"
 fi
 
+# Create the setup code before the server starts, so both use the same one.
+SETUP_CODE="$(cd "$INSTALL_DIR" && .venv/bin/python -c 'from src.config import ConfigManager
+m = ConfigManager(); m.ensure_setup_code(); print(m.get_setup_code())')"
+
 systemctl daemon-reload
 systemctl enable fpvfeed-wifi.service fpvfeed-mediamtx.service fpvfeed-server.service fpvfeed-hdmi.service fpvfeed-argon.service
 systemctl restart fpvfeed-mediamtx.service fpvfeed-server.service
@@ -103,5 +107,8 @@ echo "  Wi-Fi Hotspot : ${FPV_SSID:-FPV-Live}  (password: ${FPV_PASS:-fpv12345})
 echo "  Viewer URL    : http://10.42.0.1:8080/"
 echo "  HDMI Kiosk    : http://10.42.0.1:8080/hdmi"
 echo "  Pilot Admin   : http://10.42.0.1:8080/admin"
+if [[ -n "$SETUP_CODE" ]]; then
+  echo "  Setup code    : $SETUP_CODE  (enter it in Pilot Admin to choose your admin password)"
+fi
 echo "Reboot the Pi to start the HDMI kiosk automatically."
 echo "=========================================================="
