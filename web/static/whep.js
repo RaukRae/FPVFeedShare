@@ -55,8 +55,9 @@
       this._closePc();
       this.onState("connecting");
 
+      let pc = null;
       try {
-        const pc = new RTCPeerConnection({ iceServers: [] });
+        pc = new RTCPeerConnection({ iceServers: [] });
         this.pc = pc;
         pc.addTransceiver("video", { direction: "recvonly" });
 
@@ -121,6 +122,8 @@
         const answerSdp = await resp.text();
         await pc.setRemoteDescription({ type: "answer", sdp: answerSdp });
       } catch (err) {
+        // Superseded by stop() or a newer attempt: don't tear down its connection.
+        if (this.pc !== pc) return;
         this.video.classList.remove("is-playing");
         this._scheduleReconnect();
       }
