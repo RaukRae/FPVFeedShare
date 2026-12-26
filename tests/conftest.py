@@ -18,7 +18,9 @@ _HOST_TOOLS = {"systemctl", "systemd-run", "nmcli", "iw"}
 
 def _is_sandboxed_updater(event: str, args: tuple) -> bool:
     """test_apply_update.py runs the real updater, but only inside a scratch folder."""
-    env = args[3] if event == "subprocess.Popen" else None
+    # Newer Pythons raise both events for one subprocess call; each carries env in its own place.
+    env_index = {"subprocess.Popen": 3, "os.posix_spawn": 2}.get(event)
+    env = args[env_index] if env_index is not None else None
     return bool(env and env.get("FPVFEED_UPDATE_ROOT"))
 
 
