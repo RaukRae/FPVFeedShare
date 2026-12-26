@@ -216,6 +216,86 @@
     }
   }
 
+  // MediaMTX builds the HLS stream on demand, so the first viewer can wait several seconds.
+  const NATIVE_FS_TIMEOUT_MS = 12000;
+
+  /**
+   * iPhone native fullscreen. HLS loads in its own hidden <video> while the WebRTC
+   * stream keeps playing, and WebRTC only stops once fullscreen has really opened.
+   * A failed or slow load therefore leaves the viewer on the normal stream.
+   */
+  function initIosNativeFullscreen(btn, liveVideo, player) {
+    const label = btn.textContent;
+    const hlsVideo = document.createElement("video");
+    hlsVideo.id = "ios-native-video";
+    hlsVideo.muted = true;
+    hlsVideo.playsInline = true;
+    hlsVideo.setAttribute("aria-hidden", "true");
+    liveVideo.after(hlsVideo);
+
+    let state = "idle"; // idle -> loading -> active (fullscreen open, WebRTC stopped) -> idle
+    let loadTimer = null;
+    let labelTimer = null;
+
+    const finish = (failed) => {
+      const wasActive = state === "active";
+      state = "idle";
+      clearTimeout(loadTimer);
+      if (hlsVideo.webkitDisplayingFullscreen) {
+        try { hlsVideo.webkitExitFullscreen(); } catch (_) {}
+      }
+      hlsVideo.pause();
+      hlsVideo.removeAttribute("src");
+      hlsVideo.load();
+      btn.textContent = failed ? "Unavailable" : label;
+      if (failed) {
+        labelTimer = setTimeout(() => { btn.textContent = label; }, 2500);
+      }
+      if (wasActive) player.start();
+    };
+
+    const markActive = () => {
+      if (state !== "loading") return;
+      state = "active";
+      clearTimeout(loadTimer);
+      btn.textContent = label;
+      player.stop();
+    };
+
+    const enterNative = () => {
+      if (state !== "loading" || hlsVideo.webkitDisplayingFullscreen) return;
+      // Can throw if WebKit is not ready yet; "playing" retries and the timeout is the backstop.
+      try { hlsVideo.webkitEnterFullscreen(); } catch (_) {}
+    };
+
+    hlsVideo.addEventListener("loadedmetadata", enterNative);
+    hlsVideo.addEventListener("playing", enterNative);
+    hlsVideo.addEventListener("webkitbeginfullscreen", markActive);
+    hlsVideo.addEventListener("webkitendfullscreen", () => {
+      if (state !== "idle") finish(false);
+    });
+    hlsVideo.addEventListener("error", () => {
+      if (state !== "idle") finish(true);
+    });
+
+    btn.addEventListener("click", () => {
+      if (state !== "idle") {
+        finish(false); // a second tap while loading cancels
+        return;
+      }
+      clearTimeout(labelTimer);
+      state = "loading";
+      btn.textContent = "Loading…";
+      loadTimer = setTimeout(() => {
+        if (hlsVideo.webkitDisplayingFullscreen) markActive();
+        else finish(true);
+      }, NATIVE_FS_TIMEOUT_MS);
+      hlsVideo.src = `/hls/index.m3u8?t=${Date.now()}`;
+      // play() must run inside the tap: it is what lets WebKit allow fullscreen later.
+      hlsVideo.play().catch(() => {});
+    });
+  }
+
   function initLiveFeedPage(opts = {}) {
     const isHdmi = Boolean(opts.hdmi);
     const videoEl = document.getElementById("fpv-video");
@@ -254,33 +334,11 @@
     const isIOS = /iPhone|iPod/i.test(navigator.userAgent);
     const isInFs = () => Boolean(document.fullscreenElement || document.webkitFullscreenElement);
 
-    // Show Apple LL-HLS native fullscreen button only on iPhone (where WebKit blocks
+    // Show Apple HLS native fullscreen button only on iPhone (where WebKit blocks
     // webkitEnterFullscreen() on WebRTC MediaStream srcObject).
     if (isIOS && !isHdmi && iosNativeBtn) {
       iosNativeBtn.style.display = "inline-flex";
-      const exitNativeToWebRtc = () => {
-        videoEl.removeEventListener("webkitendfullscreen", exitNativeToWebRtc);
-        videoEl.pause();
-        videoEl.removeAttribute("src");
-        videoEl.load();
-        player.start();
-      };
-      iosNativeBtn.addEventListener("click", () => {
-        player.stop();
-        videoEl.srcObject = null;
-        videoEl.src = `/hls/index.m3u8?t=${Date.now()}`;
-        videoEl.classList.add("is-playing");
-        if (standbyEl) standbyEl.classList.add("is-hidden");
-
-        const enterNative = () => {
-          if (typeof videoEl.webkitEnterFullscreen === "function") {
-            try { videoEl.webkitEnterFullscreen(); } catch (_) {}
-          }
-        };
-        videoEl.addEventListener("loadedmetadata", enterNative, { once: true });
-        videoEl.addEventListener("webkitendfullscreen", exitNativeToWebRtc);
-        videoEl.play().then(enterNative).catch(() => {});
-      });
+      initIosNativeFullscreen(iosNativeBtn, videoEl, player);
     }
 
     const toggleFullscreen = () => {
