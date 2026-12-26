@@ -234,6 +234,10 @@ class ConfigManager:
         with self._lock:
             return copy.deepcopy(self._config)
 
+    def default_hotspot(self) -> dict[str, Any]:
+        """Return the shipped hotspot settings, before any saved changes."""
+        return validate_and_clamp_config(self._defaults)["hotspot"]
+
     def get_public(self) -> dict[str, Any]:
         """Return config safe for API/SSE clients without exposing password hash/salt."""
         with self._lock:
