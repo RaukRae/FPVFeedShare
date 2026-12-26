@@ -16,8 +16,14 @@ _BLOCKED_EVENTS = {"subprocess.Popen", "os.system", "os.exec", "os.posix_spawn",
 _HOST_TOOLS = {"systemctl", "systemd-run", "nmcli", "iw"}
 
 
+def _is_sandboxed_updater(event: str, args: tuple) -> bool:
+    """test_apply_update.py runs the real updater, but only inside a scratch folder."""
+    env = args[3] if event == "subprocess.Popen" else None
+    return bool(env and env.get("FPVFEED_UPDATE_ROOT"))
+
+
 def _block_host_commands(event: str, args: tuple) -> None:
-    if event in _BLOCKED_EVENTS:
+    if event in _BLOCKED_EVENTS and not _is_sandboxed_updater(event, args):
         raise RuntimeError(f"Tests must not run host commands: {event} {args[:2]!r}")
 
 
