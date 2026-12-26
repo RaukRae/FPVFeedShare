@@ -16,8 +16,10 @@ rtspTransports: [tcp, udp]
 rtmp: no
 hls: yes
 hlsAddress: :8888
-hlsVariant: lowLatency
-hlsSegmentCount: 4
+# HLS is only used for iPhone native fullscreen. Not lowLatency: that variant needs
+# TLS on Apple devices (the viewer page is plain HTTP) and at least 7 segments.
+hlsVariant: fmp4
+hlsSegmentCount: 7
 hlsSegmentDuration: 500ms
 
 webrtc: yes

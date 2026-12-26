@@ -298,7 +298,7 @@
     const isIOS = /iPhone|iPod/i.test(navigator.userAgent);
     const isInFs = () => Boolean(document.fullscreenElement || document.webkitFullscreenElement);
 
-    // Show Apple LL-HLS native fullscreen button only on iPhone (where WebKit blocks
+    // Show Apple HLS native fullscreen button only on iPhone (where WebKit blocks
     // webkitEnterFullscreen() on WebRTC MediaStream srcObject).
     if (isIOS && !isHdmi && iosNativeBtn) {
       iosNativeBtn.style.display = "inline-flex";
