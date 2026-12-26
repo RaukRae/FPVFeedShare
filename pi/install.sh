@@ -26,6 +26,14 @@ mkdir -p "$INSTALL_DIR"
 cp -a "$REPO_DIR/." "$INSTALL_DIR/"
 chmod +x "$INSTALL_DIR/pi/setup-hotspot.sh" "$INSTALL_DIR/pi/start-hdmi-kiosk.sh" "$INSTALL_DIR/pi/apply-update.sh"
 
+echo "==> Saving hotspot settings..."
+# Stores FPV_SSID/FPV_PASS in data/config.json, which fpvfeed-wifi.service applies on every boot.
+# Settings already changed in the admin page win, so use whatever is saved from here on.
+HOTSPOT_SETTINGS="$(cd "$INSTALL_DIR" && python3 -m src.seed_hotspot)"
+mapfile -t HOTSPOT_LINES <<< "$HOTSPOT_SETTINGS"
+export FPV_SSID="${HOTSPOT_LINES[0]}"
+export FPV_PASS="${HOTSPOT_LINES[1]:-}"
+
 echo "==> Creating Python virtual environment..."
 python3 -m venv "$INSTALL_DIR/.venv"
 "$INSTALL_DIR/.venv/bin/pip" install --upgrade pip
@@ -84,6 +92,10 @@ if id "$RUN_USER" >/dev/null 2>&1; then
   chown -R "$RUN_USER:$RUN_USER" "$INSTALL_DIR"
 fi
 
+# Create the setup code before the server starts, so both use the same one.
+SETUP_CODE="$(cd "$INSTALL_DIR" && .venv/bin/python -c 'from src.config import ConfigManager
+m = ConfigManager(); m.ensure_setup_code(); print(m.get_setup_code())')"
+
 systemctl daemon-reload
 systemctl enable fpvfeed-wifi.service fpvfeed-mediamtx.service fpvfeed-server.service fpvfeed-hdmi.service fpvfeed-argon.service
 systemctl restart fpvfeed-mediamtx.service fpvfeed-server.service
@@ -95,5 +107,8 @@ echo "  Wi-Fi Hotspot : ${FPV_SSID:-FPV-Live}  (password: ${FPV_PASS:-fpv12345})
 echo "  Viewer URL    : http://10.42.0.1:8080/"
 echo "  HDMI Kiosk    : http://10.42.0.1:8080/hdmi"
 echo "  Pilot Admin   : http://10.42.0.1:8080/admin"
+if [[ -n "$SETUP_CODE" ]]; then
+  echo "  Setup code    : $SETUP_CODE  (enter it in Pilot Admin to choose your admin password)"
+fi
 echo "Reboot the Pi to start the HDMI kiosk automatically."
 echo "=========================================================="

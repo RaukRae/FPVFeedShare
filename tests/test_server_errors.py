@@ -15,11 +15,17 @@ from src.config import ConfigManager
 from src.ingest_manager import IngestManager
 
 LOGO = b"not really a png, but the server only checks the extension"
+ADMIN_PASSWORD = "skyline-42"
 
 
 def _client(tmp_path: Path) -> TestClient:
     app = server.create_app(data_dir=tmp_path, start_ingest=False)
-    return TestClient(app, raise_server_exceptions=False)
+    client = TestClient(app, raise_server_exceptions=False)
+    mgr = app.state.config_manager
+    if not mgr.is_admin_password_set():
+        body = {"setup_code": mgr.get_setup_code(), "new_password": ADMIN_PASSWORD}
+        assert client.post("/api/admin/setup", json=body).status_code == 200
+    return client
 
 
 def test_logo_replaced_while_another_device_loads_it(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
@@ -86,6 +92,7 @@ def test_viewer_count_is_shared_between_devices(tmp_path: Path, monkeypatch: pyt
         '{"hotspot": null}',
         '{"overlay": {"logo_size_px": 1e999}}',
         '{"hotspot": {"ssid": "\\ud83d"}}',
+        '{"hotspot": {"password": "drone-\\ud83d-club"}}',
         '{"stream": {"mediamtx_api_port": "x"}}',
         '{"extra": NaN}',
     ],

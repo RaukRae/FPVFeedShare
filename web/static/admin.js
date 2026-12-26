@@ -5,7 +5,6 @@
   let currentCfg = null;
   let toastTimer = null;
   let sseSource = null;
-  let passwordSet = false;
   let eventsWired = false;
   let selectedNetMode = "hotspot";
 
@@ -235,29 +234,98 @@
     }
   }
 
-  function updateAuthUi(isSet, locked) {
-    passwordSet = Boolean(isSet);
-    $("admin-login-gate").style.display = locked ? "grid" : "none";
-    $("admin-main").style.display = locked ? "none" : "grid";
-    $("btn-logout").style.display = passwordSet && !locked ? "inline-flex" : "none";
-    $("btn-restart").style.display = locked ? "none" : "inline-flex";
-    $("pw-status-badge").textContent = passwordSet ? "Enabled" : "Not set";
-    $("pw-status-badge").style.color = passwordSet ? "var(--live)" : "var(--muted)";
-    $("pw-current-wrap").style.display = passwordSet ? "grid" : "none";
-    $("btn-pw-remove").style.display = passwordSet ? "inline-block" : "none";
-    $("btn-pw-save").textContent = passwordSet ? "Update Password" : "Set Password";
+  // Exactly one of: "setup" (no admin password yet), "login", or "main".
+  function showView(view) {
+    $("admin-setup-gate").style.display = view === "setup" ? "grid" : "none";
+    $("admin-login-gate").style.display = view === "login" ? "grid" : "none";
+    $("admin-main").style.display = view === "main" ? "grid" : "none";
+    $("btn-logout").style.display = view === "main" ? "inline-flex" : "none";
+    $("btn-restart").style.display = view === "main" ? "inline-flex" : "none";
+  }
+
+  function showGateError(id, message) {
+    const el = $(id);
+    el.textContent = message || "";
+    el.style.display = message ? "block" : "none";
   }
 
   function showLoginGate(message) {
-    updateAuthUi(true, true);
-    const errEl = $("login-error");
-    if (message) {
-      errEl.textContent = message;
-      errEl.style.display = "block";
-    } else {
-      errEl.style.display = "none";
-    }
+    showView("login");
+    showGateError("login-error", message);
     $("login-password").focus();
+  }
+
+  function passwordProblem(password, confirmation) {
+    if (password.length < 8) return "Password must be at least 8 characters";
+    if (password !== confirmation) return "Passwords do not match";
+    return "";
+  }
+
+  async function doSetup() {
+    const new_password = $("setup-new").value;
+    const problem = passwordProblem(new_password, $("setup-confirm").value);
+    showGateError("setup-error", problem);
+    if (problem) return;
+    try {
+      const resp = await fetch("/api/admin/setup", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ setup_code: $("setup-code").value, new_password }),
+      });
+      if (!resp.ok) {
+        const err = await resp.json().catch(() => ({}));
+        throw new Error(err.detail || `HTTP ${resp.status}`);
+      }
+      $("setup-code").value = "";
+      $("setup-new").value = "";
+      $("setup-confirm").value = "";
+      await loadAdminDashboard();
+      toast("Admin password saved");
+    } catch (err) {
+      showGateError("setup-error", err.message);
+    }
+  }
+
+  function renderSshStatus(st) {
+    $("ssh-panel").style.display = st.available ? "grid" : "none";
+    $("ssh-status").textContent = st.password_set
+      ? `Password login is on for user '${st.user}'. It is separate from the Wi-Fi and admin passwords.`
+      : `Password login is off for user '${st.user}'. Set a password here only if you want to use SSH.`;
+  }
+
+  async function refreshSshStatus() {
+    try {
+      const resp = await fetch("/api/system/ssh");
+      if (resp.ok) renderSshStatus(await resp.json());
+    } catch (_) {}
+  }
+
+  async function doSetSshPassword() {
+    const password = $("ssh-new").value;
+    const problem = passwordProblem(password, $("ssh-confirm").value);
+    if (problem) {
+      toast(problem);
+      return;
+    }
+    try {
+      const resp = await fetch("/api/system/ssh", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ password }),
+      });
+      if (resp.status === 401) {
+        showLoginGate("Session expired — please sign in again.");
+        return;
+      }
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok) throw new Error(data.detail || `HTTP ${resp.status}`);
+      $("ssh-new").value = "";
+      $("ssh-confirm").value = "";
+      renderSshStatus(data);
+      toast("SSH password saved");
+    } catch (err) {
+      toast(`SSH password not saved: ${err.message}`);
+    }
   }
 
   async function savePatch(patch, message) {
@@ -395,20 +463,13 @@
     showLoginGate("");
   }
 
-  async function doSetPassword(remove) {
+  async function doSetPassword() {
     const current_password = $("pw-current").value;
-    const new_password = remove ? "" : $("pw-new").value;
-    const confirm_password = remove ? "" : $("pw-confirm").value;
-
-    if (!remove) {
-      if (new_password.length < 4) {
-        toast("Password must be at least 4 characters");
-        return;
-      }
-      if (new_password !== confirm_password) {
-        toast("Passwords do not match");
-        return;
-      }
+    const new_password = $("pw-new").value;
+    const problem = passwordProblem(new_password, $("pw-confirm").value);
+    if (problem) {
+      toast(problem);
+      return;
     }
     try {
       const resp = await fetch("/api/admin/password", {
@@ -420,12 +481,10 @@
         const err = await resp.json().catch(() => ({}));
         throw new Error(err.detail || `HTTP ${resp.status}`);
       }
-      const data = await resp.json();
       $("pw-current").value = "";
       $("pw-new").value = "";
       $("pw-confirm").value = "";
-      updateAuthUi(data.password_set, false);
-      toast(remove ? "Admin password removed" : "Admin password saved");
+      toast("Admin password saved");
     } catch (err) {
       toast(`Password update failed: ${err.message}`);
     }
@@ -440,8 +499,12 @@
       if (e.key === "Enter") doLogin();
     });
     $("btn-logout").addEventListener("click", doLogout);
-    $("btn-pw-save").addEventListener("click", () => doSetPassword(false));
-    $("btn-pw-remove").addEventListener("click", () => doSetPassword(true));
+    $("btn-pw-save").addEventListener("click", doSetPassword);
+    $("btn-setup").addEventListener("click", doSetup);
+    $("setup-confirm").addEventListener("keydown", (e) => {
+      if (e.key === "Enter") doSetup();
+    });
+    $("btn-ssh-save").addEventListener("click", doSetSshPassword);
 
     async function doSystemPower(action) {
       const label = action === "shutdown" ? "shut down" : "reboot";
@@ -539,13 +602,13 @@
   }
 
   async function loadAdminDashboard() {
-    const auth = await (await fetch("/api/admin/auth")).json();
-    updateAuthUi(auth.password_set, false);
+    showView("main");
     const cfg = await (await fetch("/api/config")).json();
     populateForm(cfg);
     const st = await (await fetch("/api/status")).json();
     renderStatus(st);
     refreshNetworkStatus();
+    refreshSshStatus();
 
     if (sseSource) sseSource.close();
     sseSource = new EventSource("/api/events");
@@ -557,7 +620,11 @@
   async function init() {
     wireEvents();
     const auth = await (await fetch("/api/admin/auth")).json();
-    if (auth.password_set && !auth.authenticated) {
+    if (!auth.password_set) {
+      showView("setup");
+      return;
+    }
+    if (!auth.authenticated) {
       showLoginGate("");
       return;
     }

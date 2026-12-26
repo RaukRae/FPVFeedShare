@@ -27,7 +27,7 @@ from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import HTMLResponse, JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import APP_VERSION
+from . import APP_VERSION, system_access
 from .config import ConfigManager, PROJECT_ROOT, is_safe_filename
 from .ingest_manager import IngestManager
 from .qr_gen import generate_qr_png_bytes, generate_qr_svg, viewer_url, wifi_qr_payload
@@ -45,6 +45,7 @@ MAX_LOGO_BYTES = 5 * 1024 * 1024
 MAX_FRAME_BYTES = 10 * 1024 * 1024
 MAX_UPDATE_BYTES = 25 * 1024 * 1024
 ADMIN_COOKIE = "fpv_admin_session"
+MIN_PASSWORD_LENGTH = 8
 
 
 class EventBroadcaster:
@@ -98,6 +99,7 @@ def create_app(
         start_ingest = os.environ.get("FPVFEED_DISABLE_INGEST", "0") != "1"
 
     cfg_mgr = ConfigManager(data_dir=data_dir)
+    cfg_mgr.ensure_setup_code()
     broadcaster = EventBroadcaster()
     ingest = IngestManager(
         config_manager=cfg_mgr,
@@ -106,6 +108,7 @@ def create_app(
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
+        system_access.prepare_on_startup(cfg_mgr)
         broadcaster.attach_loop(asyncio.get_running_loop())
         if start_ingest:
             ingest.start()
@@ -131,14 +134,44 @@ def create_app(
         return JSONResponse({"detail": f"Internal server error: {reason}"}, status_code=500)
 
     def is_authenticated(request: Request) -> bool:
-        if not cfg_mgr.is_admin_password_set():
-            return True
         token = request.cookies.get(ADMIN_COOKIE, "")
         return bool(token and token in sessions)
 
     def require_admin(request: Request) -> None:
         if not is_authenticated(request):
             raise HTTPException(status_code=401, detail="Admin authentication required")
+
+    def start_session(resp: JSONResponse) -> None:
+        token = secrets.token_urlsafe(32)
+        sessions.add(token)
+        resp.set_cookie(
+            key=ADMIN_COOKIE,
+            value=token,
+            httponly=True,
+            samesite="lax",
+            path="/",
+        )
+
+    def check_new_password(password: str) -> None:
+        """Reject passwords that a guest on the Wi-Fi already knows or could quickly guess."""
+        if len(password) < MIN_PASSWORD_LENGTH:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Password must be at least {MIN_PASSWORD_LENGTH} characters",
+            )
+        if password in {cfg_mgr.get()["hotspot"]["password"], system_access.PUBLIC_DEFAULT_PASSWORD}:
+            raise HTTPException(status_code=400, detail="Password must be different from the Wi-Fi password")
+
+    def check_hotspot_patch(patch: dict[str, Any]) -> None:
+        """Guests get the hotspot password, so it must not become the admin password."""
+        hotspot = patch.get("hotspot")
+        if not isinstance(hotspot, dict) or "password" not in hotspot:
+            return
+        new = str(hotspot["password"])[:63]
+        if new != cfg_mgr.get()["hotspot"]["password"] and cfg_mgr.check_admin_password(new):
+            raise HTTPException(
+                status_code=400, detail="Hotspot password must be different from the admin password"
+            )
 
     if STATIC_DIR.exists():
         app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
@@ -173,18 +206,42 @@ def create_app(
         except Exception as exc:
             raise HTTPException(status_code=400, detail="Invalid JSON body") from exc
         password = str(body.get("password", "")) if isinstance(body, dict) else ""
-        if cfg_mgr.is_admin_password_set() and not cfg_mgr.check_admin_password(password):
+        if not cfg_mgr.is_admin_password_set():
+            raise HTTPException(status_code=409, detail="Set an admin password with the setup code first")
+        if not cfg_mgr.check_admin_password(password):
             raise HTTPException(status_code=401, detail="Incorrect admin password")
-        token = secrets.token_urlsafe(32)
-        sessions.add(token)
-        resp = JSONResponse({"ok": True, "password_set": cfg_mgr.is_admin_password_set()})
-        resp.set_cookie(
-            key=ADMIN_COOKIE,
-            value=token,
-            httponly=True,
-            samesite="lax",
-            path="/",
-        )
+        resp = JSONResponse({"ok": True, "password_set": True})
+        start_session(resp)
+        return resp
+
+    @app.get("/api/admin/setup-code")
+    async def admin_setup_code(request: Request) -> JSONResponse:
+        """Give the setup code to the Pi's own HDMI kiosk only, never to a device on the network."""
+        if request.client is None or request.client.host not in {"127.0.0.1", "::1"}:
+            raise HTTPException(status_code=403, detail="Only shown on the Pi's own HDMI screen")
+        return JSONResponse({"setup_code": cfg_mgr.get_setup_code()}, headers={"Cache-Control": "no-store"})
+
+    @app.post("/api/admin/setup")
+    async def admin_setup(request: Request) -> JSONResponse:
+        try:
+            body = await request.json()
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail="Invalid JSON body") from exc
+        if not isinstance(body, dict):
+            raise HTTPException(status_code=400, detail="JSON body must be an object")
+        if cfg_mgr.is_admin_password_set():
+            raise HTTPException(status_code=409, detail="An admin password is already set")
+        if not cfg_mgr.check_setup_code(str(body.get("setup_code", ""))):
+            raise HTTPException(status_code=401, detail="Incorrect setup code")
+        new_password = str(body.get("new_password", ""))
+        check_new_password(new_password)
+
+        cfg_mgr.set_admin_password(new_password)
+        system_access.sync_setup_code_file(cfg_mgr)
+        sessions.clear()
+        broadcaster.publish("config", cfg_mgr.get_public())
+        resp = JSONResponse({"ok": True, "password_set": True})
+        start_session(resp)
         return resp
 
     @app.post("/api/admin/logout")
@@ -207,28 +264,16 @@ def create_app(
         current_password = str(body.get("current_password", ""))
         new_password = str(body.get("new_password", ""))
 
-        if cfg_mgr.is_admin_password_set() and not cfg_mgr.check_admin_password(current_password):
+        if not cfg_mgr.check_admin_password(current_password):
             raise HTTPException(status_code=401, detail="Current password is incorrect")
-        if new_password and len(new_password) < 4:
-            raise HTTPException(status_code=400, detail="Password must be at least 4 characters")
+        check_new_password(new_password)
 
         cfg_mgr.set_admin_password(new_password)
         sessions.clear()
         broadcaster.publish("config", cfg_mgr.get_public())
 
-        resp = JSONResponse({"ok": True, "password_set": cfg_mgr.is_admin_password_set()})
-        if new_password:
-            token = secrets.token_urlsafe(32)
-            sessions.add(token)
-            resp.set_cookie(
-                key=ADMIN_COOKIE,
-                value=token,
-                httponly=True,
-                samesite="lax",
-                path="/",
-            )
-        else:
-            resp.delete_cookie(key=ADMIN_COOKIE, path="/")
+        resp = JSONResponse({"ok": True, "password_set": True})
+        start_session(resp)
         return resp
 
     # ------------------------------------------------------------------ Config & Status
@@ -246,6 +291,7 @@ def create_app(
             raise HTTPException(status_code=400, detail="Invalid JSON body") from exc
         if not isinstance(body, dict):
             raise HTTPException(status_code=400, detail="JSON body must be an object")
+        check_hotspot_patch(body)
         try:
             new_cfg, ingest_changed = cfg_mgr.update(body)
         except Exception as exc:
@@ -271,6 +317,32 @@ def create_app(
         if start_ingest:
             ingest.restart()
         return JSONResponse({"ok": True})
+
+    @app.get("/api/system/ssh")
+    def ssh_status(request: Request) -> JSONResponse:
+        require_admin(request)
+        return JSONResponse(system_access.ssh_status())
+
+    @app.post("/api/system/ssh")
+    async def ssh_set_password(request: Request) -> JSONResponse:
+        require_admin(request)
+        try:
+            body = await request.json()
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail="Invalid JSON body") from exc
+        password = str(body.get("password", "")) if isinstance(body, dict) else ""
+        check_new_password(password)
+        if not password.isprintable():
+            raise HTTPException(status_code=400, detail="Password contains unsupported characters")
+        status = system_access.ssh_status()
+        if not status["available"]:
+            raise HTTPException(status_code=409, detail="The SSH password can only be set on the Raspberry Pi")
+        try:
+            system_access.set_ssh_password(status["user"], password)
+        except (OSError, subprocess.SubprocessError) as exc:
+            logger.exception("Failed to set the SSH password")
+            raise HTTPException(status_code=500, detail="Could not set the SSH password") from exc
+        return JSONResponse(system_access.ssh_status())
 
     @app.post("/api/system/power")
     async def system_power(request: Request) -> JSONResponse:
@@ -485,6 +557,7 @@ def create_app(
         if isinstance(body.get("hotspot"), dict):
             patch["hotspot"] = body["hotspot"]
 
+        check_hotspot_patch(patch)
         new_cfg, _ = cfg_mgr.update(patch)
         broadcaster.publish("config", new_cfg)
 

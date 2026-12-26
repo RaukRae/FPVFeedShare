@@ -33,7 +33,25 @@
     </div>
   </section>
 
-  <main class="admin-wrap" id="admin-main">
+  <section id="admin-setup-gate" class="panel" style="display:none; max-width:420px; margin:64px auto;">
+    <h2>First-Time Setup</h2>
+    <p class="panel-desc">Choose an admin password so guests on the Wi-Fi can watch but not change anything. The setup code is on the Pi's HDMI screen, or in <strong>fpvfeed-setup-code.txt</strong> on the microSD card when you put it in a computer.</p>
+    <div id="setup-error" style="display:none; color:#fecaca; background:rgba(239,68,68,0.14); border:1px solid rgba(239,68,68,0.5); border-radius:10px; padding:10px 12px; font-size:0.9rem;" role="alert"></div>
+    <label class="field">Setup Code
+      <input type="text" id="setup-code" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="XXXX-XXXX">
+    </label>
+    <label class="field">New Admin Password
+      <input type="password" id="setup-new" autocomplete="new-password" placeholder="At least 8 characters">
+    </label>
+    <label class="field">Confirm Password
+      <input type="password" id="setup-confirm" autocomplete="new-password" placeholder="Repeat password">
+    </label>
+    <div style="display:flex; justify-content:flex-end;">
+      <button type="button" class="btn btn-primary" id="btn-setup">Set Password</button>
+    </div>
+  </section>
+
+  <main class="admin-wrap" id="admin-main" style="display:none">
     <div id="st-error-banner" class="panel" style="display:none; border-color: rgba(239,68,68,0.65); background: rgba(239,68,68,0.12); color: #fecaca;" role="alert"></div>
 
     <!-- Live Status -->
@@ -290,22 +308,38 @@
 
     <!-- Admin Password Protection -->
     <section class="panel">
-      <h2>Admin Password <span id="pw-status-badge" style="font-size:0.82rem; font-weight:600; color:var(--muted);">Not set</span></h2>
-      <p class="panel-desc">Protect this control panel so viewers on the hotspot can watch the feed without changing settings.</p>
+      <h2>Admin Password</h2>
+      <p class="panel-desc">Viewers on the hotspot can watch the feed but need this password to change settings. It must be different from the Wi-Fi password.</p>
       <div class="form-grid">
-        <label class="field" id="pw-current-wrap" style="display:none">Current Password
+        <label class="field">Current Password
           <input type="password" id="pw-current" autocomplete="current-password" placeholder="Current password">
         </label>
         <label class="field">New Password
-          <input type="password" id="pw-new" autocomplete="new-password" placeholder="At least 4 characters">
+          <input type="password" id="pw-new" autocomplete="new-password" placeholder="At least 8 characters">
         </label>
         <label class="field">Confirm New Password
           <input type="password" id="pw-confirm" autocomplete="new-password" placeholder="Repeat new password">
         </label>
       </div>
       <div style="display:flex; justify-content:flex-end; gap:10px">
-        <button type="button" class="btn btn-danger" id="btn-pw-remove" style="display:none">Remove Password</button>
-        <button type="button" class="btn btn-primary" id="btn-pw-save">Set Password</button>
+        <button type="button" class="btn btn-primary" id="btn-pw-save">Update Password</button>
+      </div>
+    </section>
+
+    <!-- SSH Password -->
+    <section class="panel" id="ssh-panel" style="display:none">
+      <h2>SSH Password</h2>
+      <p class="panel-desc" id="ssh-status"></p>
+      <div class="form-grid">
+        <label class="field">New SSH Password
+          <input type="password" id="ssh-new" autocomplete="new-password" placeholder="At least 8 characters">
+        </label>
+        <label class="field">Confirm SSH Password
+          <input type="password" id="ssh-confirm" autocomplete="new-password" placeholder="Repeat SSH password">
+        </label>
+      </div>
+      <div style="display:flex; justify-content:flex-end;">
+        <button type="button" class="btn btn-primary" id="btn-ssh-save">Set SSH Password</button>
       </div>
     </section>
 
