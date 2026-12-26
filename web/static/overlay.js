@@ -216,13 +216,18 @@
     }
   }
 
-  // MediaMTX builds the HLS stream on demand, so the first viewer can wait several seconds.
-  const NATIVE_FS_TIMEOUT_MS = 12000;
+  // Just after the feed starts, or on weak Wi-Fi, the HLS stream can take a while to load.
+  const HLS_LOAD_TIMEOUT_MS = 20000;
+  // How long iOS gets to open fullscreen once asked. It can ignore the request without an error.
+  const FS_OPEN_TIMEOUT_MS = 2000;
 
   /**
-   * iPhone native fullscreen. HLS loads in its own hidden <video> while the WebRTC
-   * stream keeps playing, and WebRTC only stops once fullscreen has really opened.
-   * A failed or slow load therefore leaves the viewer on the normal stream.
+   * iPhone native fullscreen. The tap opens the live WebRTC video itself: WebKit only
+   * reliably allows fullscreen inside the tap, and this needs no second stream.
+   *
+   * If that is refused, HLS loads in its own hidden <video> while the live stream keeps
+   * playing. WebRTC only stops once HLS fullscreen has really opened, so any failure
+   * leaves the viewer on the normal stream.
    */
   function initIosNativeFullscreen(btn, liveVideo, player) {
     const label = btn.textContent;
@@ -233,66 +238,133 @@
     hlsVideo.setAttribute("aria-hidden", "true");
     liveVideo.after(hlsVideo);
 
-    let state = "idle"; // idle -> loading -> active (fullscreen open, WebRTC stopped) -> idle
-    let loadTimer = null;
+    // idle -> opening-live -> idle (WebRTC is untouched while the live video is fullscreen)
+    // idle -> loading -> [ready: needs another tap ->] active (WebRTC stopped) -> idle
+    let state = "idle";
+    let liveRefused = false;
+    let timer = null;
     let labelTimer = null;
 
-    const finish = (failed) => {
-      const wasActive = state === "active";
+    const setTimer = (fn, ms) => {
+      clearTimeout(timer);
+      timer = setTimeout(fn, ms);
+    };
+
+    const enterFullscreen = (video) => {
+      try {
+        video.webkitEnterFullscreen();
+        return true;
+      } catch (_) {
+        return false;
+      }
+    };
+
+    const finish = (message = "") => {
+      const previous = state;
       state = "idle";
-      clearTimeout(loadTimer);
+      clearTimeout(timer);
+      btn.textContent = message || label;
+      if (message) {
+        labelTimer = setTimeout(() => { btn.textContent = label; }, 4000);
+      }
+      if (previous === "opening-live") return;
       if (hlsVideo.webkitDisplayingFullscreen) {
         try { hlsVideo.webkitExitFullscreen(); } catch (_) {}
       }
       hlsVideo.pause();
       hlsVideo.removeAttribute("src");
       hlsVideo.load();
-      btn.textContent = failed ? "Unavailable" : label;
-      if (failed) {
-        labelTimer = setTimeout(() => { btn.textContent = label; }, 2500);
-      }
-      if (wasActive) player.start();
+      if (previous === "active") player.start();
     };
 
-    const markActive = () => {
-      if (state !== "loading") return;
+    // ---- Live video
+
+    const openLive = () => {
+      if (liveRefused || !liveVideo.srcObject || !liveVideo.videoWidth) return false;
+      if (!enterFullscreen(liveVideo)) return false;
+      state = "opening-live";
+      setTimer(() => {
+        if (!liveVideo.webkitDisplayingFullscreen) {
+          // Ignored without an error. HLS needs a tap of its own to be allowed to open.
+          liveRefused = true;
+          finish("Tap again");
+        } else {
+          finish();
+        }
+      }, FS_OPEN_TIMEOUT_MS);
+      return true;
+    };
+
+    liveVideo.addEventListener("webkitbeginfullscreen", () => {
+      liveRefused = false;
+      if (state === "opening-live") finish();
+    });
+    liveVideo.addEventListener("webkitendfullscreen", () => {
+      // iOS pauses the video when its player closes, sometimes just after this event.
+      const resume = () => {
+        if (liveVideo.srcObject && liveVideo.paused) liveVideo.play().catch(() => {});
+      };
+      resume();
+      setTimeout(resume, 600);
+    });
+
+    // ---- HLS fallback
+
+    const hlsOpened = () => {
+      if (state !== "loading" && state !== "ready") return;
       state = "active";
-      clearTimeout(loadTimer);
+      clearTimeout(timer);
       btn.textContent = label;
       player.stop();
     };
 
-    const enterNative = () => {
+    const openHls = () => {
       if (state !== "loading" || hlsVideo.webkitDisplayingFullscreen) return;
-      // Can throw if WebKit is not ready yet; "playing" retries and the timeout is the backstop.
-      try { hlsVideo.webkitEnterFullscreen(); } catch (_) {}
+      enterFullscreen(hlsVideo);
+      setTimer(() => {
+        if (hlsVideo.webkitDisplayingFullscreen) {
+          hlsOpened();
+          return;
+        }
+        // The first tap no longer counts by now. The video is loaded, so a new one can open it.
+        state = "ready";
+        btn.textContent = "Tap to open";
+        setTimer(() => finish(), HLS_LOAD_TIMEOUT_MS);
+      }, FS_OPEN_TIMEOUT_MS);
     };
 
-    hlsVideo.addEventListener("loadedmetadata", enterNative);
-    hlsVideo.addEventListener("playing", enterNative);
-    hlsVideo.addEventListener("webkitbeginfullscreen", markActive);
-    hlsVideo.addEventListener("webkitendfullscreen", () => {
-      if (state !== "idle") finish(false);
-    });
-    hlsVideo.addEventListener("error", () => {
-      if (state !== "idle") finish(true);
-    });
-
-    btn.addEventListener("click", () => {
-      if (state !== "idle") {
-        finish(false); // a second tap while loading cancels
-        return;
-      }
-      clearTimeout(labelTimer);
+    const loadHls = () => {
       state = "loading";
       btn.textContent = "Loading…";
-      loadTimer = setTimeout(() => {
-        if (hlsVideo.webkitDisplayingFullscreen) markActive();
-        else finish(true);
-      }, NATIVE_FS_TIMEOUT_MS);
+      setTimer(() => finish("Timed out"), HLS_LOAD_TIMEOUT_MS);
       hlsVideo.src = `/hls/index.m3u8?t=${Date.now()}`;
       // play() must run inside the tap: it is what lets WebKit allow fullscreen later.
       hlsVideo.play().catch(() => {});
+    };
+
+    hlsVideo.addEventListener("loadedmetadata", openHls);
+    hlsVideo.addEventListener("webkitbeginfullscreen", hlsOpened);
+    hlsVideo.addEventListener("webkitendfullscreen", () => {
+      if (state === "active") finish();
+    });
+    hlsVideo.addEventListener("error", () => {
+      if (state === "loading" || state === "ready" || state === "active") finish("No stream");
+    });
+
+    btn.addEventListener("click", () => {
+      clearTimeout(labelTimer);
+      if (state === "opening-live") return;
+      if (state === "ready") {
+        enterFullscreen(hlsVideo);
+        setTimer(() => {
+          if (hlsVideo.webkitDisplayingFullscreen) hlsOpened();
+          else finish("Fullscreen blocked");
+        }, FS_OPEN_TIMEOUT_MS);
+      } else if (state !== "idle") {
+        finish(); // a second tap while loading cancels
+      } else if (!openLive()) {
+        loadHls();
+      }
     });
   }
 
@@ -334,8 +406,7 @@
     const isIOS = /iPhone|iPod/i.test(navigator.userAgent);
     const isInFs = () => Boolean(document.fullscreenElement || document.webkitFullscreenElement);
 
-    // Show Apple HLS native fullscreen button only on iPhone (where WebKit blocks
-    // webkitEnterFullscreen() on WebRTC MediaStream srcObject).
+    // iPhones can only show videos in fullscreen, not the page with its overlay.
     if (isIOS && !isHdmi && iosNativeBtn) {
       iosNativeBtn.style.display = "inline-flex";
       initIosNativeFullscreen(iosNativeBtn, videoEl, player);
