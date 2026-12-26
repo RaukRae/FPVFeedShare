@@ -27,7 +27,7 @@ from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import HTMLResponse, JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import APP_VERSION, system_access
+from . import APP_VERSION, case_fan, system_access
 from .config import ConfigManager, PROJECT_ROOT, is_safe_filename
 from .ingest_manager import IngestManager
 from .qr_gen import generate_qr_png_bytes, generate_qr_svg, viewer_url, wifi_qr_payload
@@ -345,6 +345,24 @@ def create_app(
             logger.exception("Failed to set the SSH password")
             raise HTTPException(status_code=500, detail="Could not set the SSH password") from exc
         return JSONResponse(system_access.ssh_status())
+
+    @app.get("/api/system/fan")
+    def fan_status(request: Request) -> JSONResponse:
+        require_admin(request)
+        return JSONResponse(case_fan.fan_status())
+
+    @app.post("/api/system/fan/test")
+    def fan_test(request: Request) -> JSONResponse:
+        require_admin(request)
+        status = case_fan.fan_status()
+        if status["state"] == "not_running":
+            raise HTTPException(status_code=409, detail=status["message"])
+        try:
+            case_fan.request_test()
+        except OSError as exc:
+            logger.exception("Could not request a fan test")
+            raise HTTPException(status_code=500, detail="Could not start the fan test") from exc
+        return JSONResponse(status)
 
     @app.post("/api/system/power")
     async def system_power(request: Request) -> JSONResponse:

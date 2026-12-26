@@ -5,12 +5,15 @@
 - Double-tap (~20-35 ms pulse on BCM 4): clean reboot.
 - Hold ~3 seconds (>=40 ms pulse on BCM 4): clean shutdown (+ I2C 0xff cut via shutdown hook).
 - Fan curve: adjusts case fan speed over I2C bus 1 addr 0x1a from CPU temp.
-- Safe no-op: exits cleanly (code 0) if no Argon ONE MCU is detected on I2C 0x1a.
+- The fan runs at full speed for a few seconds at start, so a working fan can be seen and heard.
+- Keeps looking for the case if it doesn't answer, and ignores the button until it does.
 """
 
 from __future__ import annotations
 
+import json
 import logging
+import os
 import subprocess
 import sys
 import threading
@@ -19,36 +22,89 @@ from pathlib import Path
 
 logger = logging.getLogger("fpvfeed-argon")
 
-I2C_BUS = "1"
-ARGON_ADDR = "0x1a"
+I2C_DEVICE = Path("/dev/i2c-1")
+I2C_SLAVE = 0x0703  # ioctl request from linux/i2c-dev.h
+ARGON_ADDR = 0x1A
 SHUTDOWN_GPIO = 4  # BCM pin 4 (physical pin 7)
 THERMAL_PATH = Path("/sys/class/thermal/thermal_zone0/temp")
 
+BOOT_CONFIGS = (Path("/boot/firmware/config.txt"), Path("/boot/config.txt"))
+CONFIG_MARKER = "# FPVFeedShare: I2C for the Argon ONE fan"
+MODULES_FILE = Path("/etc/modules-load.d/fpvfeed-i2c.conf")
+BOOT_LINK = Path("/etc/systemd/system/multi-user.target.wants/fpvfeed-argon.service")
 
-def _i2c_present() -> bool:
+# Shared with src/case_fan.py, which shows the status and requests tests.
+STATUS_FILE = Path("/run/fpvfeed-argon.json")
+TEST_REQUEST_FILE = Path("/run/fpvfeed-argon-test")
+
+# (CPU temperature in C, fan speed in %), hottest first.
+FAN_CURVE = ((65.0, 100), (60.0, 55), (50.0, 30))
+HYSTERESIS_C = 4.0
+START_BURST_S = 3.0
+SPIN_UP_S = 1.0
+TEST_S = 5.0
+CHECK_S = 5.0
+RETRY_S = 30.0
+
+
+def _write_fan(speed_pct: int) -> bool:
+    """Send one speed byte (0-100) to the case. False when nothing answers.
+
+    The case is never read: reading can stop the fan or make the controller drop off the bus.
+    Talking to the bus directly also means i2c-tools doesn't have to be installed.
+    """
+    import fcntl  # Linux only
+
+    speed = max(0, min(100, int(speed_pct)))
     try:
-        res = subprocess.run(
-            ["i2cget", "-y", I2C_BUS, ARGON_ADDR],
-            capture_output=True,
-            timeout=2,
-            check=False,
-        )
-        return res.returncode == 0
-    except Exception:
+        fd = os.open(I2C_DEVICE, os.O_RDWR)
+        try:
+            fcntl.ioctl(fd, I2C_SLAVE, ARGON_ADDR)
+            os.write(fd, bytes([speed]))
+        finally:
+            os.close(fd)
+        return True
+    except OSError as exc:
+        logger.debug("Fan write failed: %s", exc)
         return False
 
 
-def _set_fan_speed(speed_pct: int) -> None:
-    speed = max(0, min(100, int(speed_pct)))
+def _run_quiet(*cmd: str) -> None:
     try:
-        subprocess.run(
-            ["i2cset", "-y", I2C_BUS, ARGON_ADDR, f"0x{speed:02x}"],
-            capture_output=True,
-            timeout=2,
-            check=False,
-        )
-    except Exception as exc:
-        logger.debug("Failed to set Argon fan speed: %s", exc)
+        subprocess.run(cmd, capture_output=True, timeout=10, check=False)
+    except (OSError, subprocess.SubprocessError) as exc:
+        logger.debug("%s failed: %s", cmd[0], exc)
+
+
+def _enable_i2c() -> bool:
+    """Turn the I2C bus on, now if possible and in any case for the next boot."""
+    if I2C_DEVICE.exists():
+        return True
+    _run_quiet("dtparam", "i2c_arm=on")
+    _run_quiet("modprobe", "i2c-dev")
+    try:
+        MODULES_FILE.write_text("i2c-dev\n", encoding="utf-8")
+        config = next((c for c in BOOT_CONFIGS if c.is_file()), None)
+        if config and CONFIG_MARKER not in config.read_text(encoding="utf-8", errors="replace"):
+            # [all] makes the line count even if the file ends in a section for another Pi model.
+            with config.open("a", encoding="utf-8") as fh:
+                fh.write(f"\n{CONFIG_MARKER}\n[all]\ndtparam=i2c_arm=on\n")
+                fh.flush()
+                os.fsync(fh.fileno())
+            logger.info("Enabled I2C in %s", config)
+    except OSError as exc:
+        logger.warning("Could not enable I2C for the next boot: %s", exc)
+    for _ in range(10):
+        if I2C_DEVICE.exists():
+            return True
+        time.sleep(0.2)
+    return False
+
+
+def _ensure_enabled_at_boot() -> None:
+    """In-place updates start this service but don't enable it, so older installs need this."""
+    if not BOOT_LINK.exists():
+        _run_quiet("systemctl", "enable", "fpvfeed-argon.service")
 
 
 def _read_cpu_temp_c() -> float | None:
@@ -58,27 +114,90 @@ def _read_cpu_temp_c() -> float | None:
         return None
 
 
-def _target_fan_speed(temp_c: float) -> int:
-    if temp_c >= 65.0:
-        return 100
-    if temp_c >= 60.0:
-        return 55
-    if temp_c >= 55.0:
-        return 25
+def _target_fan_speed(temp_c: float, current: int = 0) -> int:
+    """Fan speed for a temperature. Slows down only once it is HYSTERESIS_C below a step."""
+    for threshold, speed in FAN_CURVE:
+        if temp_c >= threshold or (current >= speed and temp_c > threshold - HYSTERESIS_C):
+            return speed
     return 0
 
 
-def _fan_loop(stop_event: threading.Event) -> None:
-    last_speed = -1
-    while not stop_event.is_set():
-        temp = _read_cpu_temp_c()
-        if temp is not None:
-            speed = _target_fan_speed(temp)
-            if speed != last_speed:
-                logger.info("CPU %.1f°C -> Argon fan %d%%", temp, speed)
-                _set_fan_speed(speed)
-                last_speed = speed
-        stop_event.wait(15.0)
+class FanController:
+    """Finds the case, follows the CPU temperature and reports to the admin page."""
+
+    def __init__(self) -> None:
+        self.state = "starting"
+        self.speed = 0
+        self.temp: float | None = None
+        self._next_check = 0.0
+
+    def _publish(self) -> None:
+        status = {
+            "state": self.state,
+            "speed": self.speed,
+            "temp_c": self.temp,
+            "updated": time.monotonic(),  # The Pi has no clock battery, so wall time can jump.
+        }
+        try:
+            tmp = STATUS_FILE.with_suffix(".tmp")
+            tmp.write_text(json.dumps(status), encoding="utf-8")
+            tmp.replace(STATUS_FILE)
+        except OSError as exc:
+            logger.debug("Could not write fan status: %s", exc)
+
+    def _set_state(self, state: str) -> None:
+        if state != self.state:
+            logger.info("Fan state: %s", state)
+        self.state = state
+
+    def _burst(self, seconds: float) -> bool:
+        """Full speed for a moment: proves the fan works, and gets a stopped fan turning."""
+        if not _write_fan(100):
+            return False
+        self.speed = 100
+        self._publish()
+        time.sleep(seconds)
+        return True
+
+    def _connect(self) -> None:
+        if not _enable_i2c():
+            self._set_state("no_i2c")
+        elif self._burst(START_BURST_S):
+            self._set_state("ok")
+        else:
+            self._set_state("no_case")
+
+    def _follow_temperature(self) -> None:
+        self.temp = _read_cpu_temp_c()
+        # Without a reading, moderate cooling is safer than none.
+        target = 55 if self.temp is None else _target_fan_speed(self.temp, self.speed)
+        if target != self.speed:
+            logger.info("CPU %s C -> Argon fan %d%%", self.temp, target)
+            if self.speed == 0 and target < 100:
+                self._burst(SPIN_UP_S)
+        # Sent every time, so a case that restarted gets its speed back.
+        if _write_fan(target):
+            self.speed = target
+        else:
+            self.speed = 0
+            self._set_state("no_case")
+
+    def step(self) -> None:
+        """One pass of the main loop."""
+        test_requested = TEST_REQUEST_FILE.exists()
+        if test_requested:
+            TEST_REQUEST_FILE.unlink(missing_ok=True)
+        if not test_requested and time.monotonic() < self._next_check:
+            return
+        if self.state != "ok":
+            self._connect()
+        if self.state == "ok" and test_requested:
+            logger.info("Fan test requested")
+            self._burst(TEST_S)
+        if self.state == "ok":
+            self._follow_temperature()
+        self._publish()
+        self._next_check = time.monotonic() + (CHECK_S if self.state == "ok" else RETRY_S)
 
 
 def _handle_pulse(pulse_ms: int) -> None:
@@ -172,37 +291,39 @@ def _button_loop_cli_fallback(stop_event: threading.Event) -> None:
         stop_event.wait(0.01)
 
 
+def _button_loop() -> None:
+    """Watch the power button. A failure here must never stop the fan."""
+    stop_event = threading.Event()
+    while True:
+        try:
+            try:
+                _button_loop_gpiod(stop_event)
+            except ImportError:
+                logger.warning("python3-gpiod unavailable; using gpioget polling fallback.")
+                _button_loop_cli_fallback(stop_event)
+        except Exception as exc:
+            logger.warning("Power button unavailable, retrying: %s", exc)
+        time.sleep(RETRY_S)
+
+
 def main() -> int:
     logging.basicConfig(
         level=logging.INFO,
         format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
     )
-
-    if not Path(f"/dev/i2c-{I2C_BUS}").exists():
-        logger.info("I2C bus /dev/i2c-%s not found; Argon ONE daemon exiting.", I2C_BUS)
-        return 0
-
-    if not _i2c_present():
-        logger.info("No Argon ONE MCU detected at I2C bus %s addr %s; exiting.", I2C_BUS, ARGON_ADDR)
-        return 0
-
-    logger.info("Argon ONE MCU detected at %s; starting power button & fan daemon.", ARGON_ADDR)
-    stop_event = threading.Event()
-    fan_thread = threading.Thread(target=_fan_loop, args=(stop_event,), daemon=True)
-    fan_thread.start()
-
+    _ensure_enabled_at_boot()
+    fan = FanController()
+    button_started = False
     try:
-        try:
-            _button_loop_gpiod(stop_event)
-        except ImportError:
-            logger.warning("python3-gpiod unavailable; using gpioget polling fallback.")
-            _button_loop_cli_fallback(stop_event)
+        while True:
+            fan.step()
+            if fan.state == "ok" and not button_started:
+                # Without the case the button pin floats and could look like a press.
+                threading.Thread(target=_button_loop, name="button", daemon=True).start()
+                button_started = True
+            time.sleep(1.0)
     except KeyboardInterrupt:
-        pass
-    finally:
-        stop_event.set()
-        fan_thread.join(timeout=1.0)
-    return 0
+        return 0
 
 
 if __name__ == "__main__":

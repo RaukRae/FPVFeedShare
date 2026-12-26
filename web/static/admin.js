@@ -5,6 +5,7 @@
   let currentCfg = null;
   let toastTimer = null;
   let sseSource = null;
+  let fanTimer = null;
   let eventsWired = false;
   let selectedNetMode = "hotspot";
 
@@ -360,6 +361,37 @@
     } catch (_) {}
   }
 
+  async function refreshFanStatus() {
+    try {
+      const resp = await fetch("/api/system/fan");
+      if (resp.ok) $("fan-status").textContent = (await resp.json()).message;
+    } catch (_) {}
+  }
+
+  async function doFanTest() {
+    const btn = $("btn-fan-test");
+    btn.disabled = true;
+    try {
+      const resp = await fetch("/api/system/fan/test", { method: "POST" });
+      if (resp.status === 401) {
+        showLoginGate("Session expired — please sign in again.");
+        return;
+      }
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok) throw new Error(data.detail || `HTTP ${resp.status}`);
+      $("fan-status").textContent = "Testing the fan…";
+      // A test can first have to find the case again.
+      await new Promise((resolve) => setTimeout(resolve, 3000));
+      await refreshFanStatus();
+      await new Promise((resolve) => setTimeout(resolve, 8000));
+      await refreshFanStatus();
+    } catch (err) {
+      toast(`Fan test failed: ${err.message}`);
+    } finally {
+      btn.disabled = false;
+    }
+  }
+
   async function doSetSshPassword() {
     const password = $("ssh-new").value;
     const problem = passwordProblem(password, $("ssh-confirm").value);
@@ -565,6 +597,7 @@
       if (e.key === "Enter") doSetup();
     });
     $("btn-ssh-save").addEventListener("click", doSetSshPassword);
+    $("btn-fan-test").addEventListener("click", doFanTest);
 
     async function doSystemPower(action) {
       const label = action === "shutdown" ? "shut down" : "reboot";
@@ -668,6 +701,9 @@
     const cfg = await (await fetch("/api/config")).json();
     populateForm(cfg);
     const st = await (await fetch("/api/status")).json();
+    refreshFanStatus();
+    if (fanTimer) clearInterval(fanTimer);
+    fanTimer = setInterval(refreshFanStatus, 10000);
     renderStatus(st);
     refreshNetworkStatus();
     refreshSshStatus();

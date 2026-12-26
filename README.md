@@ -124,6 +124,7 @@ Open `http://10.42.0.1:8080/admin` on your phone to control everything live:
 - **Pi Wi-Fi Mode**: switch the Raspberry Pi 4B between **Create Hotspot** (standalone flying-field AP) and **Join Existing Wi-Fi** (scan & join a home/venue router or phone hotspot, with optional auto-fallback back to the hotspot if that Wi-Fi isn't available). Both HDMI QR codes update automatically to match the active network and IP.
 - **Admin Password**: change the password that keeps viewers on the Wi-Fi out of `/admin`.
 - **SSH Password**: set a separate password if you want to log in to the Pi over SSH.
+- **Case Fan**: see whether an Argon ONE case fan is connected and running, and test it. The fan also runs at full speed for about 3 seconds when the Pi starts.
 - **Custom Graphics Overlay**:
   - Pilot/Team name, subtitle, accent color
   - Logo upload (PNG/SVG/WebP/JPG), position, and size
