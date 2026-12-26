@@ -13,6 +13,42 @@
     el.classList.add(`pos-${position || "top-left"}`);
   }
 
+  function viewerBaseUrl(hs) {
+    const port = hs.viewer_port && hs.viewer_port !== 80 ? `:${hs.viewer_port}` : "";
+    return `http://${hs.effective_ip || hs.ip || "10.42.0.1"}${port}`;
+  }
+
+  // Until the owner sets an admin password, the Pi's own screen shows the setup code in place of
+  // the guest QR codes. The server refuses the code to every other device.
+  async function applySetupHud(cfg) {
+    const hud = document.getElementById("setup-hud");
+    if (!hud) return;
+    const needed = !(cfg.admin && cfg.admin.password_set);
+    hud.dataset.needed = needed ? "1" : "0";
+    if (!needed) {
+      hud.classList.add("is-hidden");
+      document.getElementById("setup-code").textContent = "";
+      return;
+    }
+    let code = "";
+    try {
+      const resp = await fetch("/api/admin/setup-code");
+      if (resp.ok) code = (await resp.json()).setup_code;
+    } catch (_) {}
+    if (!code || hud.dataset.needed !== "1") return;
+
+    const net = cfg.network || {};
+    document.getElementById("setup-wifi").textContent = !net.show_wifi_qr
+      ? "Use the same Wi-Fi network as the Pi"
+      : net.active_wifi_password
+        ? `Join Wi-Fi ${net.active_wifi_ssid} · ${net.active_wifi_password}`
+        : `Join Wi-Fi ${net.active_wifi_ssid}`;
+    document.getElementById("setup-url").textContent = `${viewerBaseUrl(cfg.hotspot || {})}/admin`;
+    document.getElementById("setup-code").textContent = code;
+    setCornerClass(hud, (cfg.hdmi || {}).qr_position || "bottom-right");
+    hud.classList.remove("is-hidden");
+  }
+
   function applyConfig(cfg, isHdmi) {
     if (!cfg) return;
     const ov = cfg.overlay || {};
@@ -73,9 +109,10 @@
     }
 
     if (isHdmi) {
+      applySetupHud(cfg);
       const qrHud = document.getElementById("qr-hud");
       if (!qrHud) return;
-      const qrAllowed = Boolean(hdmi.show_qr && hs.qr_ready);
+      const qrAllowed = Boolean(hdmi.show_qr && hs.qr_ready && cfg.admin && cfg.admin.password_set);
       qrHud.dataset.allowed = qrAllowed ? "1" : "0";
       if (!qrAllowed) {
         qrHud.classList.add("is-hidden");
@@ -103,8 +140,7 @@
       const urlEl = document.getElementById("qr-url-meta");
       const targetIp = hs.effective_ip || hs.ip || "10.42.0.1";
       if (urlEl) {
-        const port = hs.viewer_port && hs.viewer_port !== 80 ? `:${hs.viewer_port}` : "";
-        urlEl.textContent = `http://${targetIp}${port}`;
+        urlEl.textContent = viewerBaseUrl(hs);
       }
       const wifiImg = document.getElementById("qr-wifi-img");
       const viewerImg = document.getElementById("qr-viewer-img");

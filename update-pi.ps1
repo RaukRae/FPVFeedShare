@@ -2,6 +2,8 @@
 .SYNOPSIS
   Push a fast in-place FPVFeedShare update to your Raspberry Pi 4B without reflashing.
   Preserves your Pi's settings, admin password, logo, and custom frame.
+  Needs SSH access: use an SSH key, or set an SSH password in /admin first.
+  Without SSH, upload the update in /admin instead.
 .EXAMPLE
   .\update-pi.ps1
   .\update-pi.ps1 fpvpi.local

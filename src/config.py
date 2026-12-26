@@ -26,6 +26,7 @@ VALID_NETWORK_MODES = {"hotspot", "client"}
 VALID_USB_MBPS = {10, 15, 20, 30, 40, 50}
 _HEX_COLOR_RE = re.compile(r"^#[0-9a-fA-F]{6}$")
 _SAFE_FILENAME_RE = re.compile(r"^[A-Za-z0-9._-]+$")
+_SETUP_CODE_ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"  # No 0/O or 1/I/L: people type it by hand.
 
 
 def deep_merge(base: dict[str, Any], override: dict[str, Any]) -> dict[str, Any]:
@@ -106,6 +107,12 @@ def verify_admin_password(password: str, hash_hex: str, salt_hex: str) -> bool:
     except ValueError:
         return False
     return hmac.compare_digest(computed, hash_hex)
+
+
+def generate_setup_code() -> str:
+    """Return a random one-time code such as 'K7QM-3XWD'."""
+    chars = "".join(secrets.choice(_SETUP_CODE_ALPHABET) for _ in range(8))
+    return f"{chars[:4]}-{chars[4:]}"
 
 
 def _safe_int(value: Any, default: int) -> int:
@@ -290,14 +297,39 @@ class ConfigManager:
             )
 
     def set_admin_password(self, new_password: str) -> None:
-        """Set a new admin password, or clear protection if new_password is empty."""
+        """Set a new admin password. This also ends first-time setup and discards its code."""
+        if not new_password:
+            raise ValueError("Admin password must not be empty")
         with self._lock:
-            if new_password:
-                pw_hash, pw_salt = hash_admin_password(new_password)
-                self._config["admin"] = {"password_hash": pw_hash, "password_salt": pw_salt}
-            else:
-                self._config["admin"] = {"password_hash": "", "password_salt": ""}
+            pw_hash, pw_salt = hash_admin_password(new_password)
+            self._config["admin"] = {"password_hash": pw_hash, "password_salt": pw_salt}
             self._persist_locked()
+
+    def ensure_setup_code(self) -> None:
+        """Create the one-time setup code if there is no admin password and no code yet."""
+        with self._lock:
+            if self.is_admin_password_set() or self._config["admin"].get("setup_code"):
+                return
+            self._config["admin"]["setup_code"] = generate_setup_code()
+            self._persist_locked()
+
+    def get_setup_code(self) -> str:
+        """Return the setup code, or '' once an admin password is set."""
+        with self._lock:
+            if self.is_admin_password_set():
+                return ""
+            return str(self._config.get("admin", {}).get("setup_code", ""))
+
+    def check_setup_code(self, code: str) -> bool:
+        expected = self.get_setup_code().replace("-", "")
+        given = re.sub(r"[\s-]", "", code).upper()
+        return bool(expected) and hmac.compare_digest(given.encode("utf-8"), expected.encode("utf-8"))
+
+    def reset_admin_password(self) -> None:
+        """Forget the admin password and start first-time setup again with a new code."""
+        with self._lock:
+            self._config["admin"] = {"password_hash": "", "password_salt": ""}
+            self.ensure_setup_code()
 
     def update(self, patch: dict[str, Any]) -> tuple[dict[str, Any], bool]:
         """Deep-merge patch (ignoring 'admin'), persist to disk, and return (public_config, ingest_changed)."""
