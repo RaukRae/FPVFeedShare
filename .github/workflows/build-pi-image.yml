@@ -57,6 +57,13 @@ jobs:
         run: |
           sudo bash pi/image-builder/build-image.sh "${{ steps.ver.outputs.version }}"
 
+      # Flat archive for Upload Update in /admin. Pis on 1.0.19 or older can't read GitHub's ZIP.
+      - name: Package in-place update (.tar.gz)
+        run: |
+          git archive --format=tar.gz \
+            -o "fpvfeedshare-${{ steps.ver.outputs.version }}-update.tar.gz" \
+            HEAD src web pi requirements.txt config.default.json README.md
+
       - name: Upload image artifact
         uses: actions/upload-artifact@v4
         with:
@@ -73,4 +80,5 @@ jobs:
           files: |
             dist/fpvfeedshare-*.img.xz
             dist/fpvfeedshare-*.img.xz.sha256
+            fpvfeedshare-*-update.tar.gz
           generate_release_notes: true
