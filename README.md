@@ -71,6 +71,8 @@ You can customize the hotspot name and password before running the installer:
 sudo FPV_SSID="MyDrone-Live" FPV_PASS="flyhigh99" bash pi/install.sh
 ```
 
+The password must be 8 to 63 characters. Both values are saved and survive reboots. Running the installer again never replaces a name or password you have already customized; change those in the admin panel.
+
 The installer prints your one-time setup code at the end. Use it to [choose your admin password](#4-choose-your-admin-password).
 
 ---
